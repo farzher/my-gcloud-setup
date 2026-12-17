@@ -19,7 +19,7 @@ func (m *model) syncMenu() {
 			domainAction = "Enable HTTPS"
 		}
 	}
-	m.menu = []string{"Hermes", "Gateway", "SSH", "Console", domainAction, "Restart", power, "Rebuild", "Destroy", "Accounts"}
+	m.menu = []string{"Pi", "Picogram", "SSH", "Console", domainAction, "Restart", power, "Rebuild", "Destroy", "Accounts"}
 	if m.menuPos >= len(m.menu) {
 		m.menuPos = max(0, len(m.menu)-1)
 	}
@@ -30,11 +30,11 @@ func (m model) activateMenu() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch m.menu[m.menuPos] {
-	case "Hermes":
-		m.external = externalHermes
+	case "Pi":
+		m.external = externalPi
 		return m, tea.Quit
-	case "Gateway":
-		m.external = externalGateway
+	case "Picogram":
+		m.external = externalPicogram
 		return m, tea.Quit
 	case "SSH":
 		m.external = externalSSH

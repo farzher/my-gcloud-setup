@@ -13,7 +13,7 @@ func buildWebSetupBody(cfg config) string {
 	if domain != "" {
 		serverName = domain
 	}
-	return buildWebProvisionScript(cfg, serverName, buildHermesProjectContext(cfg, domain))
+	return buildWebProvisionScript(cfg, serverName, buildPiProjectContext(cfg, domain))
 }
 
 func webManagedHash(cfg config) string {

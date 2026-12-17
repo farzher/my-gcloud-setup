@@ -14,8 +14,8 @@ type externalAction int
 const (
 	externalNone externalAction = iota
 	externalSSH
-	externalHermes
-	externalGateway
+	externalPi
+	externalPicogram
 )
 
 func runExternalSession(action externalAction, cfg config) error {
@@ -36,15 +36,12 @@ func runExternalSession(action externalAction, cfg config) error {
 	case externalSSH:
 		name = "SSH"
 		args = []string{"-tt", host}
-	case externalHermes:
-		name = "Hermes"
-		command := "cd /website/app 2>/dev/null || cd /root; exec hermes"
-		remote := "sudo -n env PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin HERMES_HOME=/root/.hermes bash -c " + shellQuote(command)
-		args = []string{"-tt", host, remote}
-	case externalGateway:
-		name = "Gateway"
-		remote := "sudo -n -i bash -lc " + shellQuote(`export PATH="/root/.local/bin:/usr/local/bin:$PATH"; export HERMES_HOME=/root/.hermes; exec hermes gateway setup`)
-		args = []string{"-tt", host, remote}
+	case externalPi:
+		name = "Pi"
+		args = []string{"-tt", host, "cd /website/app && exec pi"}
+	case externalPicogram:
+		name = "Picogram"
+		args = []string{"-tt", host, picogramCommand}
 	default:
 		return nil
 	}
@@ -59,34 +56,17 @@ func runExternalSession(action externalAction, cfg config) error {
 	fmt.Printf("cloud · %s\n\n", name)
 
 	// On Windows Ctrl+C is delivered to every process attached to the console.
-	// Catch it in cloud while the child owns the terminal; SSH/Hermes receives
+	// Catch it in cloud while the child owns the terminal; SSH/Pi receives
 	// its own console event and can handle it normally.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	err = cmd.Run()
 	signal.Stop(interrupts)
 
-	if action == externalGateway && err == nil {
-		fmt.Println("\nStarting gateway service…")
-		serviceScript := "set -Eeuo pipefail; " +
-			"export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin HERMES_HOME=/root/.hermes; " +
-			"hermes gateway uninstall >/dev/null 2>&1 || true; " +
-			"hermes gateway install --system --run-as-user root --force --start-now --start-on-login; " +
-			"install -d /etc/systemd/system/hermes-gateway.service.d; " +
-			"printf %s " + shellQuote(gatewayServiceDropIn) + " >/etc/systemd/system/hermes-gateway.service.d/cloud.conf; " +
-			"systemctl daemon-reload; " +
-			"hermes gateway restart --system; " +
-			"hermes gateway status --system"
-		serviceRemote := "sudo -n -i bash -lc " + shellQuote(serviceScript)
-		service := exec.Command(ssh, host, serviceRemote)
-		service.Stdin, service.Stdout, service.Stderr = os.Stdin, os.Stdout, os.Stderr
-		err = service.Run()
-	}
-
 	flushConsoleInput()
 	fmt.Print("\x1b[2J\x1b[H")
 
-	// Ctrl+C is a normal way to leave Hermes/Gateway and return to cloud.
+	// Ctrl+C is a normal way to leave Pi/Picogram and return to cloud.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 130 {
 		return nil

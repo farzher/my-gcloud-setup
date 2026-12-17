@@ -20,10 +20,6 @@ if [ -e "$DATA/.web-backup-large" ]; then
   echo '/website/data/.web-backup-large is reserved by the backup system.' >&2
   exit 1
 fi
-if [ -d /root/.hermes/skills ] && find /root/.hermes/skills -type l -print -quit | grep -q .; then
-  echo 'Hermes skill symlinks are not supported by backup-web.' >&2
-  exit 1
-fi
 TMP="$(mktemp -d /var/tmp/web-backup.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 GIT="$TMP/git"
@@ -98,33 +94,34 @@ if [ -s "$LARGE_MANIFEST" ]; then
 fi
 FILES_TREE="$(GIT_INDEX_FILE="$FILES_INDEX" git write-tree)"
 
-# Preserve curated Hermes knowledge, learned skills, SOUL.md, and the current
-# project context without storing chat/session history, auth, config, or .env.
-HERMES_INDEX="$TMP/hermes.index"
-GIT_INDEX_FILE="$HERMES_INDEX" git read-tree --empty
-add_hermes_file() {
-  local SRC="$1" REL="$2" MODE=100644 SHA
-  [ -f "$SRC" ] || return 0
-  if [ -x "$SRC" ]; then MODE=100755; fi
-  SHA="$(git hash-object -w "$SRC")"
-  GIT_INDEX_FILE="$HERMES_INDEX" git update-index --add --cacheinfo "$MODE" "$SHA" "$REL"
-}
-add_hermes_file /root/.hermes/SOUL.md SOUL.md
-add_hermes_file /root/.hermes/memories/MEMORY.md memories/MEMORY.md
-add_hermes_file /root/.hermes/memories/USER.md memories/USER.md
-add_hermes_file "$APP/AGENTS.md" project/AGENTS.md
-if [ -d /root/.hermes/skills ]; then
-  while IFS= read -r -d '' FILE; do
-    add_hermes_file "$FILE" "skills/${FILE#/root/.hermes/skills/}"
-  done < <(find /root/.hermes/skills -type f -print0)
-fi
-HERMES_TREE="$(GIT_INDEX_FILE="$HERMES_INDEX" git write-tree)"
+# Stage only Picogram's personality and personal notes, without following links.
+PICOGRAM=/var/lib/picogram
+NOTES="$TMP/picogram"
+mkdir "$NOTES"
+for NAME in SOUL.md brain; do
+  SRC="$PICOGRAM/$NAME"
+  if [ -e "$SRC" ] || [ -L "$SRC" ]; then cp -RP -- "$SRC" "$NOTES/"; fi
+done
+find "$NOTES" ! -type d -print0 >"$TMP/notes.list"
+while IFS= read -r -d '' FILE; do
+  REL="${FILE#"$NOTES/"}"
+  case "$REL" in SOUL.md|brain/*) ;; *) echo "Unexpected Picogram path: $REL" >&2; exit 1;; esac
+  if [ -L "$FILE" ] || [ ! -f "$FILE" ]; then
+    echo "Expected a regular Picogram file: $REL" >&2
+    exit 1
+  fi
+  SHA="$(git hash-object -w --no-filters "$FILE")"
+  GIT_INDEX_FILE="$TMP/notes.index" git update-index --add --cacheinfo 100644 "$SHA" "$REL"
+done <"$TMP/notes.list"
 
 SNAPSHOT_ENTRIES="$TMP/snapshot.entries"
 {
   printf '040000 tree %s\tdatabase\n' "$DATABASE_TREE"
   printf '040000 tree %s\tfiles\n' "$FILES_TREE"
-  printf '040000 tree %s\thermes\n' "$HERMES_TREE"
+  if [ -s "$TMP/notes.list" ]; then
+    PICOGRAM_TREE="$(GIT_INDEX_FILE="$TMP/notes.index" git write-tree)"
+    printf '040000 tree %s\tpicogram\n' "$PICOGRAM_TREE"
+  fi
 } >"$SNAPSHOT_ENTRIES"
 SNAPSHOT_TREE="$(git mktree <"$SNAPSHOT_ENTRIES")"
 
@@ -171,7 +168,7 @@ YEARLY_TREE="$(category_tree yearly "$YEAR" 0)"
 cat >"$TMP/README.md" <<'BACKUPREADME'
 # Server state backups
 
-Automatic PostgreSQL + /website/data + curated Hermes snapshots.
+Automatic PostgreSQL + /website/data snapshots. When present, picogram/SOUL.md contains personality and picogram/brain/ contains memory and linked notes. Credentials and session history are excluded.
 
 Retention:
 - 7 daily
@@ -179,9 +176,7 @@ Retention:
 - 12 monthly
 - unlimited yearly
 
-Each snapshot contains database/, files/, and hermes/. PostgreSQL uses pg_dump -Fc; persistent files are individual Git blobs so unchanged files deduplicate between snapshots. Individual database chunks or persistent files larger than about 90 MiB are split into GitHub-safe parts and transparently reconstructed by restore-web.
-
-Hermes snapshots include MEMORY.md, USER.md, learned skills, SOUL.md, and a recovery copy of /website/app/AGENTS.md. Chat/session history (state.db), credentials, config.yaml, and .env are intentionally excluded. restore-web restores memories, learned skills, and SOUL.md; the current managed AGENTS.md remains authoritative so an old backup cannot silently replace newer project rules.
+Each snapshot contains database/ and files/. PostgreSQL uses pg_dump -Fc; persistent files are individual Git blobs so unchanged files deduplicate between snapshots. Individual database chunks or persistent files larger than about 90 MiB are split into GitHub-safe parts and transparently reconstructed by restore-web.
 
 The VM stores only the new snapshot temporarily. Existing retained blobs stay on GitHub; backup only fetches commit/tree metadata from the previous backup branch. The branch is rewritten as a single root commit every run so Git history does not accumulate expired snapshots.
 BACKUPREADME
@@ -200,6 +195,6 @@ git config user.email 'backup@localhost'
 COMMIT="$(printf 'Server backup %s\n' "$DAY" | git commit-tree "$TREE")"
 git push -q --force origin "$COMMIT:refs/heads/backup"
 date -u +%FT%TZ >"$STATE/last-backup-success"
-printf 'Backed up PostgreSQL, %s, and Hermes knowledge.\n' "$DATA"
+printf 'Backed up PostgreSQL and %s.\n' "$DATA"
 `
 }

@@ -162,7 +162,7 @@ else
   fi
 fi
 git -C /website/app remote set-url origin ` + shellQuote(remoteURL) + `
-git -C /website/app config user.name Hermes
+git -C /website/app config user.name Pi
 git -C /website/app config user.email ` + shellQuote(adminEmail) + `
 `
 	remoteResult, err := runRemoteScript(cfg, 90*time.Second, script)

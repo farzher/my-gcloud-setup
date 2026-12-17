@@ -118,8 +118,8 @@ func runProvisionStep(index int, cfg config, billingID string) (config, string, 
 		r, err := setupSystem(cfg)
 		return cfg, "1 GB + 1 GB swap", r, err
 	case 8:
-		r, err := installHermes(cfg)
-		return cfg, "lean", r, err
+		r, err := installPi(cfg)
+		return cfg, "Pi CLI", r, err
 	case 9:
 		r, err := ensureChatGPT(cfg)
 		return cfg, chatGPTModel + " · " + chatGPTEffort, r, err

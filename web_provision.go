@@ -1,6 +1,6 @@
 package main
 
-func buildWebProvisionScript(cfg config, serverName, hermesContext string) string {
+func buildWebProvisionScript(cfg config, serverName, piContext string) string {
 	return `set -Eeuo pipefail
 export PATH="/root/.local/bin:/usr/local/bin:$PATH"
 APP=/website/app
@@ -77,7 +77,13 @@ grep -qxF 'node_modules/' .gitignore || echo 'node_modules/' >> .gitignore
 grep -qxF '*.log' .gitignore || echo '*.log' >> .gitignore
 
 cat >AGENTS.md <<'AGENTS'
-` + hermesContext + `AGENTS
+` + piContext + `AGENTS
+
+# Picogram launches Pi in its work directory, not the installer's cwd.
+if [ ! -d /var/lib/picogram ]; then
+  install -d -m 0700 /var/lib/picogram
+  ln -s "$APP" /var/lib/picogram/work
+fi
 cat >ops/deploy.sh <<'DEPLOY'
 ` + buildDeployScript() + `DEPLOY
 cat >ops/ship.sh <<'SHIP'
@@ -92,7 +98,7 @@ if [ ! -f ops/nginx.conf ]; then
   CREATED_NGINX=1
 cat >ops/nginx.conf <<'NGINX_APP'
 # Site-specific Nginx rules. This file is tracked with the app and is included
-# inside the managed server block. Hermes may adapt it to the site's needs.
+# inside the managed server block. Pi may adapt it to the site's needs.
 location / {
     proxy_pass http://127.0.0.1:3000;
     proxy_http_version 1.1;
@@ -141,7 +147,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictRealtime=true
-ExecStart=/usr/bin/npm start
+ExecStart=/usr/local/bin/npm start
 Restart=on-failure
 RestartSec=1
 StandardOutput=journal
@@ -254,7 +260,7 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t >/dev/null
 systemctl reload nginx
 
-git config user.name Hermes
+git config user.name Pi
 git config user.email ` + shellQuote(adminEmail) + `
 git add -- .gitignore AGENTS.md ops/deploy.sh ops/ship.sh ops/status.sh ops/backup.sh ops/restore.sh
 [ "$CREATED_PACKAGE" -eq 0 ] || git add -- package.json

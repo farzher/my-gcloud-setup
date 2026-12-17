@@ -136,8 +136,8 @@ func detectServices(cfg config, base cloudState) (serviceState, error) {
 				s.SSHReady = true
 			case "READY_SYSTEM":
 				s.SystemReady = true
-			case "READY_HERMES":
-				s.HermesReady = true
+			case "READY_PI":
+				s.PiReady = true
 			case "READY_CHATGPT":
 				s.ChatGPTReady = true
 			case "READY_GITHUB":
@@ -153,7 +153,7 @@ func detectServices(cfg config, base cloudState) (serviceState, error) {
 			}
 		}
 		domainOK := cfg.domainFor(base.Account) == "" || cfg.httpsDeferredFor(base.Account) || (s.DNSReady && s.HTTPSReady)
-		s.VerifyReady = s.SSHReady && s.SystemReady && s.HermesReady && s.ChatGPTReady && s.GitHubReady && s.WebReady && domainOK
+		s.VerifyReady = s.SSHReady && s.SystemReady && s.PiReady && s.ChatGPTReady && s.GitHubReady && s.WebReady && domainOK
 	}
 	s.CostWarnings = <-auditCh
 	return s, nil
@@ -162,20 +162,21 @@ func detectServices(cfg config, base cloudState) (serviceState, error) {
 func remoteProbe(cfg config, staticIP string) string {
 	domain := cfg.domainFor(cfg.Account)
 	systemHash := systemManagedHash()
-	hermesHash := hermesManagedHash()
 	deployHash := contentHash(buildDeployScript())
 	shipHash := contentHash(buildShipScript())
 	statusHash := contentHash(buildStatusScript())
 	backupHash := contentHash(buildBackupScript())
 	restoreHash := contentHash(buildRestoreScript())
-	contextHash := contentHash(buildHermesProjectContext(cfg, domain))
+	contextHash := contentHash(buildPiProjectContext(cfg, domain))
 	webHash := webManagedHash(cfg)
 	script := `
 export PATH="/root/.local/bin:/usr/local/bin:$PATH"
 echo READY_SSH
 if command -v node >/dev/null && command -v psql >/dev/null && command -v nginx >/dev/null && swapon --show=NAME --noheadings | grep -qx /swapfile && [ "$(cat ` + shellQuote(systemManagedHashFile) + ` 2>/dev/null)" = "` + systemHash + `" ]; then echo READY_SYSTEM; fi
-if command -v hermes >/dev/null && [ -s /root/.hermes/SOUL.md ] && [ "$(cat ` + shellQuote(hermesManagedHashFile) + ` 2>/dev/null)" = "` + hermesHash + `" ]; then echo READY_HERMES; fi
-if python3 -c ` + shellQuote(chatGPTAuthProbePython()) + ` >/dev/null 2>&1 && [ "$(cat ` + shellQuote(chatGPTManagedHashFile) + ` 2>/dev/null)" = "` + chatGPTManagedHash() + `" ]; then echo READY_CHATGPT; fi
+if ` + piReady + `; then
+  echo READY_PI
+  if ` + chatGPTReady + `; then echo READY_CHATGPT; fi
+fi
 `
 	if cfg.Repo != "" {
 		script += `if [ -d /website/app/.git ] && [ "$(git -C /website/app remote get-url origin 2>/dev/null)" = ` + shellQuote("git@github.com:"+cfg.Repo+".git") + ` ] && grep -qxF ` + shellQuote(githubKnownHost) + ` /root/.ssh/known_hosts 2>/dev/null; then echo READY_GITHUB; fi

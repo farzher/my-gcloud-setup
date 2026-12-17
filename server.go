@@ -4,15 +4,6 @@ import "time"
 
 const systemManagedHashFile = "/var/lib/cloud-charm/system-hash"
 
-const gatewayServiceDropIn = `[Service]
-Environment="HERMES_HOME=/root/.hermes"
-Environment="PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin"
-CPUWeight=100
-MemoryHigh=360M
-MemoryMax=480M
-TasksMax=192
-`
-
 const systemScript = `#!/bin/bash
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -20,8 +11,7 @@ export NEEDRESTART_MODE=a
 
 PACKAGES=(
   ca-certificates curl git openssh-client xz-utils logrotate util-linux procps
-  build-essential python3-dev libffi-dev
-  nodejs npm postgresql nginx certbot python3-certbot-nginx
+  wget postgresql nginx certbot python3-certbot-nginx
 )
 MISSING=()
 for package in "${PACKAGES[@]}"; do
@@ -119,11 +109,18 @@ if [ "$DB_EXISTS" != 1 ]; then
   su - postgres -c "createdb -O root web"
 fi
 
-# cloud runs the Hermes gateway as a system service using root's managed
-# Hermes profile. Pre-create its drop-in so setup uses that profile and the VM limits.
-mkdir -p /etc/systemd/system/hermes-gateway.service.d
-cat >/etc/systemd/system/hermes-gateway.service.d/cloud.conf <<'GATEWAY'
-` + gatewayServiceDropIn + `GATEWAY
+# Debian 13's Node is too old for Pi. Share the prebuilt LTS runtime with web.
+(
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  dist=https://nodejs.org/dist/latest-v24.x
+  curl -fsSL "$dist/SHASUMS256.txt" | grep ' node-v[0-9.]*-linux-x64\.tar\.xz$' >checksum
+  archive=$(awk '{print $2}' checksum)
+  curl -fsSLO "$dist/$archive"
+  sha256sum -c checksum
+  tar -xJf "$archive" -C /usr/local --strip-components=1 --no-same-owner
+)
 
 apt-get clean
 rm -rf /var/lib/apt/lists/*

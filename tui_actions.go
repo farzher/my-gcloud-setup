@@ -399,7 +399,7 @@ func firstMissingStep(s cloudState, cfg config) int {
 		s.VMExists,
 		s.SSHReady,
 		s.SystemReady,
-		s.HermesReady,
+		s.PiReady,
 		s.ChatGPTReady,
 		s.GitHubReady,
 		s.WebInstalled,
@@ -438,7 +438,7 @@ func makeSteps(hasDomain bool) []provisionStep {
 	steps := []provisionStep{
 		{Name: "Project"}, {Name: "Billing"}, {Name: "Compute"}, {Name: "Network"},
 		{Name: "Static IP"}, {Name: "VM"}, {Name: "SSH"}, {Name: "System"},
-		{Name: "Hermes"}, {Name: "ChatGPT"}, {Name: "GitHub"}, {Name: "Web"},
+		{Name: "Pi"}, {Name: "ChatGPT"}, {Name: "GitHub"}, {Name: "Web"},
 		{Name: "DNS"}, {Name: "HTTPS"}, {Name: "Ready"},
 	}
 	if !hasDomain {

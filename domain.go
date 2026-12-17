@@ -57,13 +57,12 @@ systemctl enable --now certbot.timer >/dev/null 2>&1 || true
 func verifyServer(cfg config) (commandResult, error) {
 	domain := cfg.domainFor(cfg.Account)
 	systemHash := systemManagedHash()
-	hermesHash := hermesManagedHash()
 	deployHash := contentHash(buildDeployScript())
 	shipHash := contentHash(buildShipScript())
 	statusHash := contentHash(buildStatusScript())
 	backupHash := contentHash(buildBackupScript())
 	restoreHash := contentHash(buildRestoreScript())
-	contextHash := contentHash(buildHermesProjectContext(cfg, domain))
+	contextHash := contentHash(buildPiProjectContext(cfg, domain))
 	webHash := webManagedHash(cfg)
 	script := `set -Eeuo pipefail
 export PATH="/root/.local/bin:/usr/local/bin:$PATH"
@@ -76,11 +75,8 @@ swapon --show=NAME --noheadings | grep -x /swapfile >/dev/null
 command -v node >/dev/null
 command -v psql >/dev/null
 command -v nginx >/dev/null
-command -v hermes >/dev/null
-python3 -c ` + shellQuote(chatGPTAuthProbePython()) + ` >/dev/null 2>&1
-[ -s /root/.hermes/SOUL.md ]
-[ "$(cat ` + shellQuote(hermesManagedHashFile) + `)" = "` + hermesHash + `" ]
-[ "$(cat ` + shellQuote(chatGPTManagedHashFile) + `)" = "` + chatGPTManagedHash() + `" ]
+` + piReady + `
+` + chatGPTReady + `
 [ -d /website/app/.git ]
 [ "$(cat ` + shellQuote(webManagedHashFile) + `)" = "` + webHash + `" ]
 [ "$(git -C /website/app remote get-url origin)" = ` + shellQuote("git@github.com:"+cfg.Repo+".git") + ` ]

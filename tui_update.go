@@ -100,7 +100,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if oldServicesLoaded {
 			m.state.SSHReady = old.SSHReady
 			m.state.SystemReady = old.SystemReady
-			m.state.HermesReady = old.HermesReady
+			m.state.PiReady = old.PiReady
 			m.state.ChatGPTReady = old.ChatGPTReady
 			m.state.GitHubReady = old.GitHubReady
 			m.state.WebInstalled = old.WebInstalled
@@ -178,7 +178,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusText = ""
 		m.state.SSHReady = msg.state.SSHReady
 		m.state.SystemReady = msg.state.SystemReady
-		m.state.HermesReady = msg.state.HermesReady
+		m.state.PiReady = msg.state.PiReady
 		m.state.ChatGPTReady = msg.state.ChatGPTReady
 		m.state.GitHubReady = msg.state.GitHubReady
 		m.state.WebInstalled = msg.state.WebInstalled
@@ -254,6 +254,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, fullDetectCmd(m.cfg, m.state.Account, m.state.Accounts)
 		}
 		m.steps[m.stepIndex].State = 1
+		m.busy = true
+		return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
+	case provisionAuthDoneMsg:
+		m.statusText = ""
+		if msg.err != nil {
+			return m.Update(stepDoneMsg{index: m.stepIndex, cfg: m.cfg, err: msg.err, output: msg.err.Error()})
+		}
 		m.busy = true
 		return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
 	case authDoneMsg:

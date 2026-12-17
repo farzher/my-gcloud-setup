@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -34,20 +33,22 @@ func switchGoogleAccountCmd(account string) tea.Cmd {
 	}
 }
 
+type provisionAuthDoneMsg struct{ err error }
+
 func chatGPTAuthCmd(cfg config) tea.Cmd {
-	cmd := exec.Command(os.Args[0], "__chatgpt-auth", cfg.Project)
+	cmd := exec.Command(os.Args[0], "__chatgpt-auth", cfg.Project, cfg.zone())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return authDoneMsg{err} })
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return provisionAuthDoneMsg{err} })
 }
 
 func githubAuthCmd() tea.Cmd {
 	gh := ghPath()
 	if gh == "" {
-		return func() tea.Msg { return authDoneMsg{fmt.Errorf("GitHub CLI not found; run run.bat again")} }
+		return func() tea.Msg { return provisionAuthDoneMsg{fmt.Errorf("GitHub CLI not found; run run.bat again")} }
 	}
 	cmd := exec.Command(gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "ssh", "--web")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return authDoneMsg{err} })
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return provisionAuthDoneMsg{err} })
 }
 
 func openBrowserCmd(url string) tea.Cmd {
@@ -95,24 +96,8 @@ func (w *googleAuthWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runChatGPTAuth(project string) error {
+func runChatGPTAuth(project, zone string) error {
 	const url = "https://auth.openai.com/codex/device"
-	zoneResult, err := runTimeout(30*time.Second, "gcloud", "compute", "instances", "list", "--project="+project, "--filter=name="+vmName, "--format=value(zone.basename())")
-	if err != nil {
-		return fmt.Errorf("find VM zone: %w", err)
-	}
-	zone := firstLine(zoneResult.Stdout)
-	if zone == "" {
-		return fmt.Errorf("VM zone not found")
-	}
-
-	// The persisted auth store is cheap to inspect and avoids a full Hermes
-	// startup just to learn that the user is already logged in.
-	if loggedIn, _ := chatGPTAuthStatus(project, zone); loggedIn {
-		fmt.Fprintln(os.Stdout, "ChatGPT already logged in.")
-		return nil
-	}
-
 	fmt.Fprintln(os.Stdout)
 	fmt.Fprintln(os.Stdout, "ChatGPT")
 	fmt.Fprintln(os.Stdout)
@@ -122,79 +107,11 @@ func runChatGPTAuth(project string) error {
 	fmt.Fprintln(os.Stdout, "Use the code shown below.")
 	fmt.Fprintln(os.Stdout)
 
-	remote := "exec sudo -n env PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin HERMES_HOME=/root/.hermes hermes auth add openai-codex --type oauth"
+	remote := "exec pi auth login openai-codex --no-browser"
 	cmd := exec.Command("gcloud", "compute", "ssh", vmName,
 		"--project="+project, "--zone="+zone, "--command="+remote, "--", "-t")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	poll := time.NewTimer(3 * time.Second)
-	defer poll.Stop()
-	deadline := time.NewTimer(15 * time.Minute)
-	defer deadline.Stop()
-
-	finish := func() error {
-		fmt.Fprintln(os.Stdout, "ChatGPT login confirmed.")
-		return nil
-	}
-
-	for {
-		select {
-		case processErr := <-done:
-			if loggedIn, _ := chatGPTAuthStatus(project, zone); loggedIn {
-				return finish()
-			}
-			if processErr != nil {
-				return processErr
-			}
-			return fmt.Errorf("ChatGPT login finished without saved credentials")
-		case <-poll.C:
-			if loggedIn, _ := chatGPTAuthStatus(project, zone); loggedIn {
-				_ = cmd.Process.Kill()
-				<-done
-				return finish()
-			}
-			poll.Reset(3 * time.Second)
-		case <-deadline.C:
-			if loggedIn, _ := chatGPTAuthStatus(project, zone); loggedIn {
-				_ = cmd.Process.Kill()
-				<-done
-				return finish()
-			}
-			_ = cmd.Process.Kill()
-			<-done
-			return fmt.Errorf("ChatGPT login timed out")
-		}
-	}
-}
-
-func chatGPTAuthStatus(project, zone string) (bool, error) {
-	statusScript := strings.Replace(
-		chatGPTAuthProbePython(),
-		"raise SystemExit(0 if logged_in else 1)",
-		`print("logged" if logged_in else "missing")`,
-		1,
-	)
-	// gcloud SSH reparses --command through a remote shell. Encode the probe so
-	// quotes/newlines in the Python source never participate in shell parsing.
-	encoded := base64.StdEncoding.EncodeToString([]byte(statusScript))
-	python := `import base64;exec(base64.b64decode("` + encoded + `"))`
-	remote := "sudo -n python3 -c " + shellQuote(python)
-	r, err := runTimeout(15*time.Second, "gcloud", "compute", "ssh", vmName,
-		"--project="+project, "--zone="+zone, "--command="+remote, "--quiet")
-	if err != nil {
-		detail := strings.TrimSpace(usefulOutput(r))
-		if detail != "" {
-			return false, fmt.Errorf("ChatGPT auth probe: %w\n%s\ncommand: %s", err, detail, r.Command)
-		}
-		return false, fmt.Errorf("ChatGPT auth probe: %w\ncommand: %s", err, r.Command)
-	}
-	return strings.Contains(strings.ToLower(r.Stdout), "logged"), nil
+	return cmd.Run()
 }
 
 func renderQR(out io.Writer, url string) {

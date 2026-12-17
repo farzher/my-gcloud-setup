@@ -140,12 +140,12 @@ func (m model) renderServer() string {
 	}
 	if m.servicesLoaded {
 		rows = append(rows,
-			statusRow{"Hermes", chatGPTModel + " · " + chatGPTEffort, m.state.HermesReady, false},
+			statusRow{"Pi", chatGPTModel + " · " + chatGPTEffort, m.state.PiReady && m.state.ChatGPTReady, false},
 			statusRow{"GitHub", m.cfg.repoFor(m.state.Account), m.state.GitHubReady, false},
 		)
 	} else {
 		rows = append(rows,
-			statusRow{"Hermes", "checking…", false, false},
+			statusRow{"Pi", "checking…", false, false},
 			statusRow{"GitHub", "checking…", false, false},
 		)
 	}

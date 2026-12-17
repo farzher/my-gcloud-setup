@@ -45,7 +45,6 @@ TYPE="$(git cat-file -t "HEAD:$TARGET" 2>/dev/null || true)"
 
 DB_PREFIX="$TARGET/database"
 FILES_PREFIX="$TARGET/files"
-HERMES_PREFIX="$TARGET/hermes"
 [ "$(git cat-file -t "HEAD:$DB_PREFIX" 2>/dev/null || true)" = tree ] || { echo 'Snapshot is missing database state.' >&2; exit 1; }
 [ "$(git cat-file -t "HEAD:$FILES_PREFIX" 2>/dev/null || true)" = tree ] || { echo 'Snapshot is missing persistent-file state.' >&2; exit 1; }
 DB_TREE="$(git rev-parse "HEAD:$DB_PREFIX")"
@@ -106,28 +105,24 @@ if git cat-file -e "HEAD:$MANIFEST_PATH" 2>/dev/null; then
   done <"$MANIFEST"
 fi
 
-HERMES_PRESENT=0
-HERMES_NEW="$TMP/hermes"
-if [ "$(git cat-file -t "HEAD:$HERMES_PREFIX" 2>/dev/null || true)" = tree ]; then
-  HERMES_PRESENT=1
-  install -d -m 0700 "$HERMES_NEW"
-  HERMES_TREE="$(git rev-parse "HEAD:$HERMES_PREFIX")"
-  while IFS= read -r -d '' ENTRY; do
-    META="${ENTRY%%$'\t'*}"
-    REL="${ENTRY#*$'\t'}"
-    case "$REL" in ''|/*|..|../*|*/..|*/../*) echo "Unsafe Hermes backup path: $REL" >&2; exit 1;; esac
-    case "$REL" in SOUL.md|memories/MEMORY.md|memories/USER.md|project/AGENTS.md|skills/*) ;;
-      *) continue;;
-    esac
-    MODE="${META%% *}"
-    REST="${META#* }"; TYPE="${REST%% *}"; SHA="${REST##* }"
-    [ "$TYPE" = blob ] || continue
-    DEST="$HERMES_NEW/$REL"
-    mkdir -p "$(dirname "$DEST")"
-    git cat-file blob "$SHA" >"$DEST"
-    if [ "$MODE" = 100755 ]; then chmod 700 "$DEST"; else chmod 600 "$DEST"; fi
-  done < <(git ls-tree -r -z "$HERMES_TREE")
-fi
+# Stage regular files only, without writing through the live brain directory.
+PICOGRAM=/var/lib/picogram
+NOTES="$TMP/picogram"
+mkdir "$NOTES"
+git ls-tree -rz "HEAD:$TARGET" -- picogram/SOUL.md picogram/brain >"$TMP/notes.list"
+while IFS= read -r -d '' ENTRY; do
+  META="${ENTRY%%$'\t'*}"
+  REL="${ENTRY#*$'\t'picogram/}"
+  case "$REL" in SOUL.md|brain/*) ;; *) echo "Unexpected Picogram path: $REL" >&2; exit 1;; esac
+  if [[ "$META" != '100644 blob '* || "/$REL/" == */../* ]]; then
+    echo "Unsafe Picogram entry: $REL" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$NOTES/$REL")"
+  git cat-file blob "${META##* }" >"$NOTES/$REL"
+done <"$TMP/notes.list"
+# On a fresh VM systemd will assign the directory and its contents on first start.
+chown -R --reference="$PICOGRAM" "$NOTES"
 
 RESTART=0
 if [ "$NO_RESTART" -eq 0 ] && [ -f "$STATE/initialized" ]; then RESTART=1; fi
@@ -154,36 +149,6 @@ rollback_state() {
 }
 check_ready() {
   curl -fsS -o /dev/null --connect-timeout 1 --max-time 2 http://127.0.0.1:3000/healthz
-}
-restore_hermes() {
-  [ "$HERMES_PRESENT" -eq 1 ] || return 0
-  install -d -m 0700 /root/.hermes /root/.hermes/memories
-  local NAME SRC TMPFILE
-  for NAME in MEMORY.md USER.md; do
-    SRC="$HERMES_NEW/memories/$NAME"
-    if [ -f "$SRC" ]; then
-      TMPFILE="/root/.hermes/memories/.$NAME.restore.$$"
-      install -m 0600 "$SRC" "$TMPFILE"
-      mv "$TMPFILE" "/root/.hermes/memories/$NAME"
-    else
-      rm -f "/root/.hermes/memories/$NAME"
-    fi
-  done
-  if [ -f "$HERMES_NEW/SOUL.md" ]; then
-    TMPFILE="/root/.hermes/.SOUL.md.restore.$$"
-    install -m 0600 "$HERMES_NEW/SOUL.md" "$TMPFILE"
-    mv "$TMPFILE" /root/.hermes/SOUL.md
-  fi
-  local SKILLS_NEW="/root/.hermes/.skills-restore.$$" SKILLS_OLD="/root/.hermes/.skills-before-restore.$$"
-  rm -rf "$SKILLS_NEW" "$SKILLS_OLD"
-  install -d -m 0700 "$SKILLS_NEW"
-  if [ -d "$HERMES_NEW/skills" ]; then cp -a "$HERMES_NEW/skills/." "$SKILLS_NEW/"; fi
-  if [ -d /root/.hermes/skills ]; then mv /root/.hermes/skills "$SKILLS_OLD"; fi
-  mv "$SKILLS_NEW" /root/.hermes/skills
-  rm -rf "$SKILLS_OLD"
-  if [ -f "$HERMES_NEW/project/AGENTS.md" ] && ! cmp -s "$HERMES_NEW/project/AGENTS.md" "$APP/AGENTS.md"; then
-    echo 'Backup contains a different AGENTS.md; current managed project rules were kept.'
-  fi
 }
 
 if [ "$RESTART" -eq 1 ]; then systemctl stop web; fi
@@ -227,7 +192,20 @@ if [ "$RESTART" -eq 1 ]; then
 fi
 sudo -u postgres dropdb --if-exists web_before_restore >/dev/null
 rm -rf "$DATA_OLD"
-restore_hermes
-printf 'Restored %s (PostgreSQL + /website/data%s).\n' "$TARGET" "$([ "$HERMES_PRESENT" -eq 1 ] && printf ' + Hermes knowledge')"
+if [ -d "$NOTES/brain" ]; then
+  if [ -e "$PICOGRAM/brain" ] || [ -L "$PICOGRAM/brain" ]; then
+    mv -T "$PICOGRAM/brain" "$TMP/brain.old"
+  fi
+  if ! mv -T "$NOTES/brain" "$PICOGRAM/brain"; then
+    if [ -e "$TMP/brain.old" ] || [ -L "$TMP/brain.old" ]; then mv -T "$TMP/brain.old" "$PICOGRAM/brain"; fi
+    exit 1
+  fi
+  echo 'Restored picogram/brain/.'
+fi
+if [ -f "$NOTES/SOUL.md" ]; then
+  mv -fT "$NOTES/SOUL.md" "$PICOGRAM/SOUL.md"
+  echo 'Restored picogram/SOUL.md.'
+fi
+printf 'Restored %s (PostgreSQL + /website/data).\n' "$TARGET"
 `
 }

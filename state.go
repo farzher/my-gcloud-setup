@@ -156,7 +156,7 @@ type cloudState struct {
 	StaticIP       string
 	SSHReady       bool
 	SystemReady    bool
-	HermesReady    bool
+	PiReady        bool
 	ChatGPTReady   bool
 	GitHubReady    bool
 	WebInstalled   bool
@@ -171,7 +171,7 @@ type cloudState struct {
 type serviceState struct {
 	SSHReady     bool
 	SystemReady  bool
-	HermesReady  bool
+	PiReady      bool
 	ChatGPTReady bool
 	GitHubReady  bool
 	WebInstalled bool
