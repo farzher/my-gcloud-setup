@@ -161,12 +161,15 @@ owned() {
   [ "$(incus config get "$vm" user.cloud-id)" = "$id" ] && [ "$(incus config get "$vm" user.cloud-domain)" = "$domain" ] || fail 'Guest identity changed; refresh first'
 }
 main() {
+  # Listing must not create files or initialize Incus on a new host.
+  if [ "$1" = list ]; then
+    if [ -e /etc/cloud-friends-ready ]; then inventory; else echo null; fi
+    return
+  fi
   exec 9>/run/cloud-friends.lock
   flock -n 9 || fail 'Another Incus operation is running'
-  case $1 in
-    prepare) prepare; return;;
-    list) [ -e /etc/cloud-friends-ready ] || fail 'Run Prepare host first'; inventory; return;;
-  esac
+  if [ "$1" = prepare ]; then prepare; return; fi
+  [ -e /etc/cloud-friends-ready ] || fail 'Run Prepare host first'
   vm=friend-$2 id=$3 domain=$4 cpu=$5 ram=$6 disk=$7 email=$8
   site=/etc/nginx/conf.d/$vm.conf
   [[ $2 =~ ^[a-z][a-z0-9-]{0,29}[a-z0-9]$ && $id =~ ^[a-f0-9]{16}$ && $domain =~ ^[a-z0-9.-]+$ ]] || fail 'Invalid guest'

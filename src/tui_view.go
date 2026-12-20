@@ -219,7 +219,7 @@ func (m model) render() string {
 	case screenNeedGcloud:
 		return m.header() + "\n\n" + badStyle.Render("gcloud not found") + "\n\n" + button("Install gcloud") + "\n\n" + hintLine("Enter", "open", "R", "retry", "Esc", "providers", "Q", "quit")
 	case screenAccount:
-		if m.providerChoice == chooseOracle {
+		if m.providerChoice.usesOracle() {
 			return m.renderOracleAccount()
 		}
 		return m.renderAccount()
@@ -271,7 +271,7 @@ func (m model) header() string {
 		section = "Location"
 	case screenServer, screenConfirm, screenLoading, screenNeedGcloud:
 		section = "Google Cloud"
-		if m.providerChoice == chooseOracle {
+		if m.providerChoice.usesOracle() {
 			section = "Oracle Cloud"
 		}
 	}

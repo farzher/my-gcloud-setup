@@ -13,6 +13,10 @@ const (
 	chooseIncus
 )
 
+func (p providerChoice) usesOracle() bool {
+	return p == chooseOracle || p == chooseIncus
+}
+
 func (m model) renderProvider() string {
 	return m.header() + "\n\n" +
 		m.providerRow("Google Cloud", "e2-micro", chooseGoogle) + "\n" +
@@ -36,10 +40,6 @@ func (m model) updateProvider(k string) (tea.Model, tea.Cmd) {
 	case "down", "j", "tab":
 		m.providerChoice = (m.providerChoice + 1) % 3
 	case "enter":
-		if m.providerChoice == chooseIncus {
-			m.screen = screenFriends
-			return m.friendAction("Refresh")
-		}
 		if m.providerChoice == chooseGoogle {
 			m.cfg.provider = googleProvider{}
 			m.syncMenu()

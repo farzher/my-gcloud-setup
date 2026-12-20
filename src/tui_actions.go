@@ -219,7 +219,7 @@ func (m model) updateAccount(k string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.providerChoice == chooseOracle {
+	if m.providerChoice.usesOracle() {
 		return m.updateOracleAccount(k)
 	}
 	count := len(m.state.Accounts) + 2

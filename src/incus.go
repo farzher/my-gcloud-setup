@@ -14,10 +14,6 @@ import (
 	"time"
 )
 
-// The host is an OpenSSH alias, not an OCI resource. Never forward the
-// operator's agent or copy the host key into a guest.
-const incusHost = "cloud-incus"
-
 //go:embed incus.sh
 var incusScript string
 
@@ -25,18 +21,33 @@ var friendName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,29}[a-z0-9]$`)
 var friendID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 type incusProvider struct {
+	// Resolved under the Oracle account before switching to guest settings.
+	sshArgs                  []string
 	Name, ID, Domain, Status string
 	CPU, RAM, Disk           int
 }
 
-func hostArgs() []string {
-	return []string{"-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", incusHost}
+func incusHost(p oracleProvider, cfg config, state cloudState) (incusProvider, error) {
+	if !state.VMExists {
+		return incusProvider{}, errors.New("No managed server found. Set one up in Oracle Cloud first.")
+	}
+	if state.Instance.Status != "RUNNING" {
+		return incusProvider{}, errors.New("Start the managed server in Oracle Cloud, then retry.")
+	}
+	args, err := p.interactiveSSHArgs(cfg)
+	if err != nil {
+		return incusProvider{}, err
+	}
+	if key, err := os.Stat(p.keyPath()); err != nil || !key.Mode().IsRegular() {
+		return incusProvider{}, fmt.Errorf("Restore the managed Oracle SSH key at %s, then retry.", p.keyPath())
+	}
+	return incusProvider{sshArgs: append([]string{"-o", "ForwardAgent=no"}, args...)}, nil
 }
 
-func hostInput(timeout time.Duration, input io.Reader, command string) (commandResult, error) {
+func (p incusProvider) hostInput(timeout time.Duration, input io.Reader, command string) (commandResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", append(hostArgs(), command)...)
+	cmd := exec.CommandContext(ctx, "ssh", append(p.sshArgs, command)...)
 	cmd.Stdin = input
 	return runExec(cmd)
 }
@@ -46,19 +57,21 @@ func (p incusProvider) host(action string) (commandResult, error) {
 	for i := range args {
 		args[i] = shellQuote(args[i])
 	}
-	return hostInput(15*time.Minute, strings.NewReader(strings.ReplaceAll(incusScript, "\r\n", "\n")), "sudo -n bash -s -- "+strings.Join(args, " "))
+	return p.hostInput(15*time.Minute, strings.NewReader(strings.ReplaceAll(incusScript, "\r\n", "\n")), "sudo -n bash -s -- "+strings.Join(args, " "))
 }
 
-func listFriends() ([]incusProvider, error) {
-	r, err := (incusProvider{}).host("list")
+func (p incusProvider) listFriends() ([]incusProvider, error) {
+	r, err := p.host("list")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", err, r.Stderr)
+		return nil, errors.New(r.Stderr)
 	}
 	var guests []incusProvider
 	if err = json.Unmarshal([]byte(r.Stdout), &guests); err != nil {
 		return nil, err
 	}
-	for _, g := range guests {
+	for i := range guests {
+		g := &guests[i]
+		g.sshArgs = p.sshArgs
 		if !friendName.MatchString(g.Name) || !friendID.MatchString(g.ID) || !validDomain(g.Domain) {
 			return nil, errors.New("invalid Incus inventory")
 		}
@@ -104,9 +117,11 @@ func (p incusProvider) guest(command string) string {
 	return `test "$(sudo -n incus config get ` + name + ` user.cloud-id)" = ` + shellQuote(p.ID) + ` && exec sudo -n incus exec ` + name + ` -- runuser -u agent -- env HOME=/home/agent bash -lc ` + shellQuote("cd /home/agent && "+command)
 }
 
-func (p incusProvider) interactiveSSHArgs(config) ([]string, error) { return hostArgs(), nil }
+func (p incusProvider) interactiveSSHArgs(config) ([]string, error) {
+	return p.sshArgs, nil
+}
 func (p incusProvider) runSSH(_ config, timeout time.Duration, command string) (commandResult, error) {
-	return hostInput(timeout, nil, p.guest(command))
+	return p.hostInput(timeout, nil, p.guest(command))
 }
 func (p incusProvider) upload(_ config, local, remote string) (commandResult, error) {
 	f, err := os.Open(local)
@@ -114,7 +129,7 @@ func (p incusProvider) upload(_ config, local, remote string) (commandResult, er
 		return commandResult{}, err
 	}
 	defer f.Close()
-	return hostInput(2*time.Minute, f, p.guest("umask 077; set -C; cat >"+shellQuote(remote)))
+	return p.hostInput(2*time.Minute, f, p.guest("umask 077; set -C; cat >"+shellQuote(remote)))
 }
 func (p incusProvider) serverStatus(config) (commandResult, error)           { return p.host("status") }
 func (p incusProvider) power(_ config, action string) (commandResult, error) { return p.host(action) }

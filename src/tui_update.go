@@ -61,7 +61,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tick()
 	case oracleSession:
-		if m.providerChoice != chooseOracle {
+		if !m.providerChoice.usesOracle() {
 			return m, nil
 		}
 		p, ok := m.cfg.provider.(oracleProvider)
@@ -83,7 +83,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		p.oracleClient = msg.client
 		m.cfg.provider = p
-		m.screen, m.refreshing, m.autoRoute = screenServer, true, true
+		if m.providerChoice == chooseIncus {
+			m.screen, m.busy, m.statusText = screenLoading, true, "Finding managed Oracle server"
+		} else {
+			m.screen, m.refreshing, m.autoRoute = screenServer, true, true
+		}
 		return m, fullDetectCmd(m.cfg, m.cfg.Account, nil)
 	case detectedMsg:
 		if m.providerChoice != chooseGoogle {
@@ -144,7 +148,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusText = ""
 		if msg.err != nil {
 			m.lastErr, m.lastOutput = msg.err, msg.err.Error()
-			if m.providerChoice == chooseOracle {
+			if m.providerChoice.usesOracle() {
+				m.busy = false
 				m.resetAccountTransient()
 				m.state = cloudState{}
 				m.cfg.provider = nil
@@ -167,6 +172,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.instanceID, p.ip = m.state.Instance.ID, m.state.StaticIP
 			p.enhanced = msg.oracleEnhanced
 			m.cfg.provider = p
+			if m.providerChoice == chooseIncus {
+				return m.openFriends(p)
+			}
 			m.vmScanAccount = msg.account
 			if m.screen == screenLoading {
 				m.screen = screenServer
@@ -349,7 +357,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		return m, m.runCurrentStep()
 	case authDoneMsg:
-		if m.providerChoice == chooseOracle {
+		if m.providerChoice.usesOracle() {
 			if msg.err != nil {
 				return m.Update(oracleSession{problem: "Oracle API key setup cancelled or failed."})
 			}

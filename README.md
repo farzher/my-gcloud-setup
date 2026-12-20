@@ -1,6 +1,6 @@
 # cloud
 
-A Windows TUI for Google Cloud, Oracle Cloud A1 and [Incus friend servers](INCUS.md) on an existing SSH host.
+A Windows TUI for Google Cloud, Oracle Cloud A1 and [Incus friend servers](INCUS.md) on the managed Oracle server.
 
 ## Run
 

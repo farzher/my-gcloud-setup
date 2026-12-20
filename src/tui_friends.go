@@ -10,7 +10,19 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+func (m model) openFriends(p oracleProvider) (tea.Model, tea.Cmd) {
+	host, err := incusHost(p, m.cfg, m.state)
+	if err != nil {
+		m.busy, m.screen, m.oracle.problem = false, screenAccount, err.Error()
+		return m, nil
+	}
+	m.friends.host = host
+	m.screen = screenFriends
+	return m.friendAction("Refresh")
+}
+
 type friendMenu struct {
+	host                            incusProvider
 	list                            []incusProvider
 	selected                        incusProvider
 	pos, cursor                     int
@@ -28,15 +40,19 @@ type friendResult struct {
 func (f friendMenu) items() []string {
 	if g := f.selected; g.ID != "" {
 		if g.Status != "Running" {
-			return []string{"Start", "Delete"}
+			return []string{"Start", "Resume setup", "Delete"}
 		}
 		return []string{"Picogram", "Pi", "Shell", "Backup", "Publish HTTPS", "Restart", "Stop", "Resume setup", "Rebuild", "Delete"}
+	}
+	// The host returns null before preparation and [] for an empty pool.
+	if f.list == nil {
+		return []string{"Prepare host"}
 	}
 	var rows []string
 	for _, g := range f.list {
 		rows = append(rows, g.Name+" · "+g.Status)
 	}
-	return append(rows, "+ Create server", "Prepare host")
+	return append(rows, "+ Create server")
 }
 
 func (m model) renderFriends() string {
@@ -44,11 +60,17 @@ func (m model) renderFriends() string {
 	body := m.header() + "\n\n"
 	if g := f.selected; g.ID != "" {
 		body += titleStyle.Render(g.Domain) + " · " + g.Status + "\n" + fmt.Sprintf("%d CPU · %d GiB RAM · %d GiB disk\n", g.CPU, g.RAM, g.Disk)
-		if m.cfg.Repo != "" {
+		if g.Status != "New" && m.cfg.Repo != "" {
 			body += m.cfg.Repo + "\n"
 		}
 	} else {
-		body += "SSH host · " + incusHost + "\n"
+		body += "Oracle Cloud · " + m.state.StaticIP + "\n"
+		if domain := m.cfg.domainFor(m.state.Account); domain != "" {
+			body += domain + "\n"
+		}
+		if !m.busy && f.list == nil {
+			body += "\nIncus is not set up on this host.\n"
+		}
 	}
 	if m.busy {
 		return body + "\n" + m.statusText + "\n" + m.sweep()
@@ -115,8 +137,8 @@ func (m model) updateFriends(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				f.problem = err.Error()
 				return m, nil
 			}
+			g.sshArgs = f.host.sshArgs
 			f.selected, f.editing, f.confirm, f.problem = g, false, "Create", ""
-			m.cfg = g.config(m.cfg)
 		default:
 			f.input, f.cursor, _ = editSingleLine(f.input, f.cursor, key, 320)
 		}
@@ -124,6 +146,9 @@ func (m model) updateFriends(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if f.confirm != "" {
 		if k == "y" {
+			if f.confirm == "Create" {
+				m.cfg = f.selected.config(m.cfg)
+			}
 			return m.friendAction(f.confirm)
 		}
 		if k == "esc" {
@@ -149,7 +174,8 @@ func (m model) updateFriends(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m, tea.Quit
 	case "r":
-		return m.friendAction("Refresh")
+		m.screen, m.busy, m.statusText = screenLoading, true, "Checking account"
+		return m, m.checkSession()
 	case "up", "k":
 		f.pos = (f.pos + len(items) - 1) % len(items)
 	case "down", "j":
@@ -186,15 +212,15 @@ func (m model) friendAction(action string) (tea.Model, tea.Cmd) {
 		var r commandResult
 		switch action {
 		case "Refresh":
-			msg.list, msg.err = listFriends()
-		case "Create":
+			msg.list, msg.err = m.friends.host.listFriends()
+		case "Create", "Resume setup":
 			if _, err := ensureGitHubLogin(); err != nil {
 				msg.err = err
 				break
 			}
 			msg.cfg, _, r, msg.err = runProvisionStep(stepVM, c, "")
 		case "Prepare host":
-			r, msg.err = g.host("prepare")
+			r, msg.err = m.friends.host.host("prepare")
 		case "Backup":
 			r, msg.err = runRemoteBash(c, 15*time.Minute, "/usr/local/bin/backup-web")
 		case "Rebuild":
@@ -206,9 +232,11 @@ func (m model) friendAction(action string) (tea.Model, tea.Cmd) {
 				msg.err = err
 				break
 			}
-			if result, ok := rebuildCmd(c, "")().(actionDoneMsg); ok {
-				msg.err = result.err
-				r.Stderr = result.output
+			switch result := rebuildCmd(c, "")().(type) {
+			case actionDoneMsg:
+				msg.err, r.Stderr = result.err, result.output
+			case rebuildReadyMsg:
+				msg.cfg, _, r, msg.err = runProvisionStep(stepVM, c, "")
 			}
 		case "Delete":
 			r, msg.err = g.removeVM(c)
@@ -219,11 +247,7 @@ func (m model) friendAction(action string) (tea.Model, tea.Cmd) {
 		case "Publish HTTPS":
 			r, msg.err = g.host("publish")
 		default:
-			step := stepName(action)
-			if action == "Resume setup" {
-				step = stepVM
-			}
-			msg.cfg, _, r, msg.err = runProvisionStep(step, c, "")
+			msg.cfg, _, r, msg.err = runProvisionStep(stepName(action), c, "")
 		}
 		if msg.err != nil && r.Stderr != "" {
 			msg.err = fmt.Errorf("%w: %s", msg.err, r.Stderr)
@@ -237,6 +261,11 @@ func (m model) friendDone(msg friendResult) (tea.Model, tea.Cmd) {
 	f := &m.friends
 	f.pos = 0
 	if msg.err != nil {
+		if msg.action == "Refresh" {
+			m.screen = screenAccount
+			m.oracle.problem = "Could not list friend servers on " + m.state.StaticIP + ": " + msg.err.Error()
+			return m, nil
+		}
 		f.problem = msg.action + ": " + msg.err.Error()
 		if errors.Is(msg.err, errGitHubAuthRequired) {
 			f.problem = "Sign in locally with gh auth login, then retry."
@@ -257,9 +286,7 @@ func (m model) friendDone(msg friendResult) (tea.Model, tea.Cmd) {
 				m.cfg = g.config(m.cfg)
 			}
 		}
-	case "Rebuild":
-		return m.friendAction("Create")
-	case "Create", "Resume setup":
+	case "Create", "Resume setup", "Rebuild":
 		f.selected.Status = "Running"
 		return m.friendAction(string(stepSystem))
 	case string(stepSystem):

@@ -213,7 +213,7 @@ type servicesDetectedMsg struct {
 }
 
 func (m model) checkSession() tea.Cmd {
-	if m.providerChoice == chooseOracle {
+	if m.providerChoice.usesOracle() {
 		return checkOracleSession
 	}
 	return func() tea.Msg {
