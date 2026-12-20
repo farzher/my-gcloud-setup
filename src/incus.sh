@@ -37,9 +37,17 @@ SYSCTL
   if ! incus network show friends0 >/dev/null 2>&1; then
     incus network create friends0 ipv4.address=auto ipv4.nat=true ipv6.address=none dns.mode=none
   fi
-  # Apply before Incus starts guests on boot. Only DHCP, DNS and replies to
-  # host connections reach the host; forwarded traffic must be public IPv4.
-  cat >/etc/cloud-friends.nft <<'NFT'
+  install_isolation
+  install_firewall
+}
+
+# Refresh only our table, both at preparation and when resuming existing guests.
+install_isolation() (
+  local gateway rules
+  gateway=$(incus network get friends0 ipv4.address)
+  rules=$(mktemp /etc/cloud-friends.nft.XXXXXX)
+  trap 'rm -f "$rules"' EXIT
+  cat >"$rules" <<'NFT'
 add table inet cloud_friends
 flush table inet cloud_friends
 table inet cloud_friends {
@@ -54,12 +62,18 @@ table inet cloud_friends {
     type filter hook forward priority -50; policy accept;
     iifname "friends0" meta nfproto != ipv4 drop
     iifname "friends0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
-    oifname "friends0" ct state != established,related drop
+    # Negating the combined state mask compares against the exact value 0x06.
+    oifname "friends0" ct state established,related accept
+    oifname "friends0" drop
   }
 }
 NFT
-  gateway=$(incus network get friends0 ipv4.address)
-  sed -i "s|@GATEWAY@|${gateway%/*}|" /etc/cloud-friends.nft
+  sed -i "s|@GATEWAY@|${gateway%/*}|" "$rules"
+  nft -f "$rules"
+  mv -f "$rules" /etc/cloud-friends.nft
+)
+
+install_firewall() {
   mkdir -p /etc/systemd/system/incus.service.d
   cat >/usr/local/sbin/cloud-friends-firewall <<'FW'
 #!/bin/bash
@@ -102,7 +116,7 @@ print(json.dumps(sorted(out,key=lambda g:g["Name"])))'
 }
 
 create() {
-  nft list table inet cloud_friends >/dev/null
+  install_isolation
   if ! incus info "$vm" >/dev/null 2>&1; then
     [ ! -e "$site" ] || fail 'Guest proxy file already exists'
     inventory | python3 -c 'import sys,json

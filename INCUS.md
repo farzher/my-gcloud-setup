@@ -20,7 +20,9 @@ Incus needs the host’s `br_netfilter` module for the IPv4 and IPv6 anti-spoofi
 
 If creation stopped at **Failed to start device "eth0"** because bridge filtering was unavailable, reopen **Friend servers** and confirm **Prepare host**. On an already prepared host this only repairs bridge filtering. Select the stopped guest and choose **Resume setup**, not **Start**: the guest still needs provisioning. Do not delete or recreate it.
 
-The guest bridge is IPv4-only. **Create server** and **Resume setup** configure APT inside the guest to use IPv4 before installing packages. This does not affect the Oracle host’s APT settings. If a package download fails, choose **Resume setup** on the existing guest rather than rebuilding it.
+The guest bridge is IPv4-only. **Create server** and **Resume setup** configure APT inside the guest to use IPv4 before installing packages. This does not affect the Oracle host’s APT settings. If **System** fails to connect to `deb.debian.org` even though DNS works, run **Resume setup** on the existing guest with the updated app. No rebuild, restart or **Prepare host** step is needed.
+
+Before provisioning, **Create server** and **Resume setup** reload only the shared `inet cloud_friends` nftables table and replace `/etc/cloud-friends.nft` for subsequent boots. The forward chain accepts established or related replies toward `friends0`, then drops all other traffic toward the bridge. A negated combined state comparison incorrectly dropped replies after NAT. Incus still manages masquerading; Oracle’s firewall rules are unchanged by this refresh.
 
 ## Per friend
 
