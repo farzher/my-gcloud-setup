@@ -7,17 +7,36 @@ const (
 	chatGPTEffort = "medium"
 )
 
-// Picogram handles its own sudo prompts, credentials and systemd service.
+// LXC clears LoadCredential in service.d/zzz-lxc-service.conf. Restore only
+// Picogram's two mappings in a later drop-in, before install or menu entry.
+const picogramCredentials = `sudo -n bash -e <<'CREDENTIALS'
+dir=/etc/systemd/system/picogram.service.d
+file=$dir/zzzz-cloud-credentials.conf
+rules='[Service]
+LoadCredential=telegram-token:/etc/picogram/telegram-token
+LoadCredential=allowed-users:/etc/picogram/allowed-users'
+if ! printf '%s\n' "$rules" | cmp -s - "$file"; then
+  install -d -m 0755 "$dir"
+  printf '%s\n' "$rules" >"$file"
+  systemctl daemon-reload
+  if [ -f /etc/systemd/system/picogram.service ]; then
+    systemctl restart picogram.service
+  fi
+fi
+CREDENTIALS
+`
+
 func picogramCommand(cfg config) string {
-	var setup string
+	var credentials, setup string
 	if _, friend := cfg.provider.(incusProvider); friend {
+		credentials = picogramCredentials
 		// Picogram re-execs itself under sudo. Set tar options inside its shell
 		// header so root doesn't restore archive IDs outside the guest's map.
 		setup = `LC_ALL=C sed -i '1a export TAR_OPTIONS=--no-same-owner' ~/picogram.sh`
 	}
 	return `set -e
 cd /website/app
-if command -v picogram >/dev/null; then exec picogram; fi
+` + credentials + `if command -v picogram >/dev/null; then exec picogram; fi
 printf '%s\n' 'Root commands are required for website edits and deployment. Enable only for trusted Telegram users.'
 wget -O ~/picogram.sh https://github.com/farzher/picogram/releases/latest/download/picogram.sh
 ` + setup + `
