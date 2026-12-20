@@ -7,14 +7,17 @@ const (
 	chatGPTEffort = "medium"
 )
 
-// LXC clears LoadCredential in service.d/zzz-lxc-service.conf. Restore only
-// Picogram's two mappings in a later drop-in, before install or menu entry.
+// LXC can't set up systemd credential mounts. Stage fresh copies on each
+// start in a root-controlled directory; Picogram itself still runs as agent.
 const picogramCredentials = `sudo -n bash -e <<'CREDENTIALS'
 dir=/etc/systemd/system/picogram.service.d
 file=$dir/zzzz-cloud-credentials.conf
 rules='[Service]
-LoadCredential=telegram-token:/etc/picogram/telegram-token
-LoadCredential=allowed-users:/etc/picogram/allowed-users'
+LoadCredential=
+Environment=CREDENTIALS_DIRECTORY=/run/picogram-credentials
+ExecStartPre=+/usr/bin/install -d -o root -g agent -m 0710 /run/picogram-credentials
+ExecStartPre=+/usr/bin/install -o root -g agent -m 0640 /etc/picogram/telegram-token /etc/picogram/allowed-users /run/picogram-credentials/
+ExecStopPost=+/usr/bin/rm -rf -- /run/picogram-credentials'
 if ! printf '%s\n' "$rules" | cmp -s - "$file"; then
   install -d -m 0755 "$dir"
   printf '%s\n' "$rules" >"$file"

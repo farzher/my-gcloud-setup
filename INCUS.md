@@ -34,7 +34,9 @@ Before provisioning, **Create server** and **Resume setup** reload only the shar
 For either issue below, reopen **Picogram** with the updated app. No **Resume setup** or container restart is needed.
 
 - `tar: Cannot change ownership`: the guest launcher sets `--no-same-owner` inside the downloaded installer so extraction under sudo ignores archive IDs outside the guest’s ID map.
-- **Activating** repeatedly, with `CREDENTIALS_DIRECTORY` unset and `can't read Telegram user IDs`: LXC clears `LoadCredential` for all services. The launcher restores Picogram’s two mappings in `/etc/systemd/system/picogram.service.d/zzzz-cloud-credentials.conf`, which sorts after `zzz-lxc-service.conf`. When the drop-in changes, the launcher reloads guest systemd and restarts Picogram if installed. The token and allowed IDs stay root-only in `/etc/picogram`; there’s no need to enter them again. Check **Show recent logs** for any new errors.
+- **Activating** repeatedly, with `CREDENTIALS_DIRECTORY` unset or `243/CREDENTIALS`: LXC clears `LoadCredential`, and re-enabling it can fail with `Protocol error`. The launcher writes `/etc/systemd/system/picogram.service.d/zzzz-cloud-credentials.conf` and, when it changes, reloads guest systemd and restarts Picogram if installed. No need to re-enter Telegram settings.
+
+The drop-in disables systemd credential mounts for Picogram only. On each start, a guest-root hook copies the token and allowed IDs from root-only `/etc/picogram` into `/run/picogram-credentials` (`root:agent`, directory `0710`, files `0640`). Picogram runs as `agent` and reads the copies via `CREDENTIALS_DIRECTORY`. A stop hook removes them. Check **Show recent logs** for new errors if the bot doesn’t respond.
 
 **Backup** runs the normal backup now. **Rebuild** backs up before replacing the guest and restores from the same repo. **Delete** removes the guest, proxy and certificate, not GitHub data. Revoke its GitHub deploy key and bot credentials when retiring it. Never rebuild or destroy the parent Oracle VM without first migrating its guests; parent website backups do not contain the Incus pool.
 
