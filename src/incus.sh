@@ -128,7 +128,19 @@ if sum(g["Disk"] for g in rows)+int(sys.argv[2])>34: sys.exit("Not enough room i
   fi
   incus config set "$vm" boot.autostart=true
   incus exec "$vm" -- bash -ec '
-    for i in {1..60}; do getent hosts deb.debian.org >/dev/null && break; sleep 2; done
+    # friends0 is IPv4-only. Apply this to bootstrap and all later guest installs.
+    cat >/etc/apt/apt.conf.d/99cloud-friends <<APT
+Acquire::ForceIPv4 "true";
+Acquire::Retries "3";
+APT::Update::Error-Mode "any";
+APT
+    until getent ahostsv4 deb.debian.org >/dev/null; do
+      if (( SECONDS >= 120 )); then
+        echo "Cannot resolve deb.debian.org over IPv4. Check guest DHCP and DNS on friends0." >&2
+        exit 1
+      fi
+      sleep 2
+    done
     if ! command -v sudo >/dev/null; then apt-get update; apt-get install -y sudo; fi
     id agent >/dev/null 2>&1 || useradd -m -s /bin/bash agent
     echo "agent ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/agent

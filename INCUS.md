@@ -20,6 +20,8 @@ Incus needs the host’s `br_netfilter` module for the IPv4 and IPv6 anti-spoofi
 
 If creation stopped at **Failed to start device "eth0"** because bridge filtering was unavailable, reopen **Friend servers** and confirm **Prepare host**. On an already prepared host this only repairs bridge filtering. Select the stopped guest and choose **Resume setup**, not **Start**: the guest still needs provisioning. Do not delete or recreate it.
 
+The guest bridge is IPv4-only. **Create server** and **Resume setup** configure APT inside the guest to use IPv4 before installing packages. This does not affect the Oracle host’s APT settings. If a package download fails, choose **Resume setup** on the existing guest rather than rebuilding it.
+
 ## Per friend
 
 1. Point a dedicated domain's A record at the host. Prefer a separate domain from sensitive websites; avoid shared parent-domain cookies. This setup uses one IPv4 hostname per guest, not wildcard TLS.
