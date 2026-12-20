@@ -58,12 +58,15 @@ func runExternalSession(action externalAction, cfg config) error {
 	signal.Stop(interrupts)
 
 	flushConsoleInput()
-	fmt.Print("\x1b[2J\x1b[H")
 
 	// Ctrl+C is a normal way to leave Pi/Picogram and return to cloud.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 130 {
-		return nil
+		err = nil
+	}
+	// Leave remote diagnostics visible until the user dismisses the error.
+	if err == nil {
+		fmt.Print("\x1b[2J\x1b[H")
 	}
 	return err
 }

@@ -91,8 +91,17 @@ func (w *googleAuthWriter) Write(p []byte) (int, error) {
 }
 
 func connectChatGPT(cfg config) error {
-	r, err := cfg.provider.runSSH(cfg, 45*time.Second, "pi auth check --provider openai-codex")
+	check := "pi auth check --provider openai-codex"
+	if _, friend := cfg.provider.(incusProvider); friend {
+		check = `command -v pi >/dev/null || { echo 'Pi is not installed or not on PATH. Choose Resume setup.' >&2; exit 127; }
+test -d /website/app || { echo 'The website directory is missing. Choose Resume setup.' >&2; exit 1; }
+` + check
+	}
+	r, err := cfg.provider.runSSH(cfg, 45*time.Second, check)
 	if strings.TrimSpace(r.Stdout) != "not_ready" {
+		if err != nil && r.Stderr != "" {
+			return fmt.Errorf("Pi sign-in check: %s", r.Stderr)
+		}
 		return err
 	}
 	cmd, err := interactiveSSH(cfg, "exec pi auth login openai-codex --no-browser")

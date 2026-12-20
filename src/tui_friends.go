@@ -62,6 +62,8 @@ func (m model) renderFriends() string {
 		body += titleStyle.Render(g.Domain) + " · " + g.Status + "\n" + fmt.Sprintf("%d CPU · %d GiB RAM · %d GiB disk\n", g.CPU, g.RAM, g.Disk)
 		if g.Status != "New" && m.cfg.Repo != "" {
 			body += m.cfg.Repo + "\n"
+		} else if g.Status == "Running" && !m.busy && f.confirm == "" {
+			body += warnStyle.Render("No linked repo. If setup stopped, choose Resume setup.") + "\n"
 		}
 	} else {
 		body += "Oracle Cloud · " + m.state.StaticIP + "\n"
