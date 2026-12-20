@@ -8,11 +8,21 @@ const (
 )
 
 // Picogram handles its own sudo prompts, credentials and systemd service.
-const picogramCommand = `set -e
+func picogramCommand(cfg config) string {
+	var setup string
+	if _, friend := cfg.provider.(incusProvider); friend {
+		// Picogram re-execs itself under sudo. Set tar options inside its shell
+		// header so root doesn't restore archive IDs outside the guest's map.
+		setup = `LC_ALL=C sed -i '1a export TAR_OPTIONS=--no-same-owner' ~/picogram.sh`
+	}
+	return `set -e
 cd /website/app
 if command -v picogram >/dev/null; then exec picogram; fi
 printf '%s\n' 'Root commands are required for website edits and deployment. Enable only for trusted Telegram users.'
-wget -O ~/picogram.sh https://github.com/farzher/picogram/releases/latest/download/picogram.sh && exec bash ~/picogram.sh`
+wget -O ~/picogram.sh https://github.com/farzher/picogram/releases/latest/download/picogram.sh
+` + setup + `
+exec bash ~/picogram.sh`
+}
 
 // Provisioning runs under sudo, but Pi, OAuth and Picogram share the SSH user's home.
 const piInstallScript = `#!/bin/bash

@@ -27,7 +27,7 @@ func runExternalSession(action externalAction, cfg config) error {
 		command = "cd /website/app && exec pi"
 	case externalPicogram:
 		name = "Picogram"
-		command = picogramCommand
+		command = picogramCommand(cfg)
 	default:
 		return nil
 	}
