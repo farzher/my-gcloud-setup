@@ -16,11 +16,11 @@ type deployKey struct {
 	ReadOnly bool   `json:"read_only"`
 }
 
-func ensureGitHub(cfg config) (config, commandResult, error) {
+func ensureGitHubLogin() (commandResult, error) {
 	var all commandResult
 	gh := ghPath()
 	if gh == "" {
-		return cfg, all, errors.New("GitHub CLI not found; run run.bat again")
+		return all, errors.New("GitHub CLI not found; run run.bat again")
 	}
 	user, ur, err := currentGitHubUser(gh)
 	all = mergeResult(all, ur)
@@ -30,8 +30,17 @@ func ensureGitHub(cfg config) (config, commandResult, error) {
 		all = mergeResult(all, ur)
 	}
 	if err != nil || user != githubOwner {
-		return cfg, all, errGitHubAuthRequired
+		return all, errGitHubAuthRequired
 	}
+	return all, nil
+}
+
+func ensureGitHub(cfg config) (config, commandResult, error) {
+	all, err := ensureGitHubLogin()
+	if err != nil {
+		return cfg, all, err
+	}
+	gh := ghPath()
 
 	if cfg.Repo == "" {
 		if existing := discoverServerRepo(cfg); existing != "" {
@@ -104,9 +113,11 @@ func ensureGitHub(cfg config) (config, commandResult, error) {
 		}
 	}
 
-	pubResult, err := runTimeout(45*time.Second, "gcloud", "compute", "ssh", vmName,
-		"--project="+cfg.Project, "--zone="+cfg.zone(),
-		"--command=sudo -n bash -lc 'mkdir -p /root/.ssh; chmod 700 /root/.ssh; test -f /root/.ssh/github-web || ssh-keygen -q -t ed25519 -N \"\" -C \"cloud-web\" -f /root/.ssh/github-web; cat /root/.ssh/github-web.pub'", "--quiet")
+	pubResult, err := runRemoteBash(cfg, 45*time.Second, `set -e
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+test -f /root/.ssh/github-web || ssh-keygen -q -t ed25519 -N "" -C "cloud-web" -f /root/.ssh/github-web
+cat /root/.ssh/github-web.pub`)
 	all = mergeResult(all, pubResult)
 	if err != nil {
 		return cfg, all, err
@@ -171,15 +182,10 @@ git -C /website/app config user.email ` + shellQuote(adminEmail) + `
 }
 
 func discoverServerRepo(cfg config) string {
-	if cfg.Project == "" {
-		return ""
-	}
 	remote := `set -e
 [ -d /website/app/.git ]
 git -C /website/app remote get-url origin`
-	r, err := runTimeout(30*time.Second, "gcloud", "compute", "ssh", vmName,
-		"--project="+cfg.Project, "--zone="+cfg.zone(),
-		"--command=sudo -n bash -c "+shellQuote(remote), "--quiet")
+	r, err := runRemoteBash(cfg, 30*time.Second, remote)
 	if err != nil {
 		return ""
 	}

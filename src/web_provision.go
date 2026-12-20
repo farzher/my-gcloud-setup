@@ -1,14 +1,13 @@
 package main
 
 func buildWebProvisionScript(cfg config, serverName, piContext string) string {
+	mem := cfg.provider.memory()
 	return `set -Eeuo pipefail
-export PATH="/root/.local/bin:/usr/local/bin:$PATH"
+export PATH="/usr/local/bin:$PATH"
 APP=/website/app
 DATA=/website/data
 STATE=/var/lib/website
-CREATED_PACKAGE=0
-CREATED_SERVER=0
-CREATED_NGINX=0
+starter_files=()
 install -d -m 0755 /website "$STATE"
 install -d -m 0750 "$DATA"
 mkdir -p "$APP/ops"
@@ -32,19 +31,24 @@ if ! git diff --cached --quiet; then
 fi
 git config pack.threads 1
 git config pack.windowMemory 32m
-if [ ! -f package.json ]; then
-  CREATED_PACKAGE=1
-cat >package.json <<'PACKAGE'
+# A retry can find starter files written before the first commit. Only
+# stage existing untracked files if they still match the generated content.
+install_starter() {
+  local path="$1"
+  if [ ! -e "$path" ]; then
+    cat >"$path"
+  elif git ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || ! cmp -s "$path" -; then
+    return 0
+  fi
+  starter_files+=("$path")
+}
+install_starter package.json <<'PACKAGE'
 {
   "name": "web-server",
-  "private": true,
-  "scripts": { "start": "node server.js" }
+  "private": true
 }
 PACKAGE
-fi
-if [ ! -f server.js ]; then
-  CREATED_SERVER=1
-cat >server.js <<'SERVER'
+install_starter server.js <<'SERVER'
 const http = require('node:http');
 const { execFile } = require('node:child_process');
 const port = Number(process.env.PORT || 3000);
@@ -68,7 +72,6 @@ http.createServer((req, res) => {
   res.end('ready\n');
 }).listen(port, '127.0.0.1');
 SERVER
-fi
 
 touch .gitignore
 grep -qxF 'data/' .gitignore || echo 'data/' >> .gitignore
@@ -79,10 +82,12 @@ grep -qxF '*.log' .gitignore || echo '*.log' >> .gitignore
 cat >AGENTS.md <<'AGENTS'
 ` + piContext + `AGENTS
 
-# Picogram launches Pi in its work directory, not the installer's cwd.
+# Picogram's service passes this directory to Pi via -cwd.
 if [ ! -d /var/lib/picogram ]; then
   install -d -m 0700 /var/lib/picogram
-  ln -s "$APP" /var/lib/picogram/work
+fi
+if [ ! -e /var/lib/picogram/cwd ] && [ ! -L /var/lib/picogram/cwd ]; then
+  ln -sT "$APP" /var/lib/picogram/cwd
 fi
 cat >ops/deploy.sh <<'DEPLOY'
 ` + buildDeployScript() + `DEPLOY
@@ -94,9 +99,7 @@ cat >ops/backup.sh <<'BACKUP'
 ` + buildBackupScript() + `BACKUP
 cat >ops/restore.sh <<'RESTORE'
 ` + buildRestoreScript() + `RESTORE
-if [ ! -f ops/nginx.conf ]; then
-  CREATED_NGINX=1
-cat >ops/nginx.conf <<'NGINX_APP'
+install_starter ops/nginx.conf <<'NGINX_APP'
 # Site-specific Nginx rules. This file is tracked with the app and is included
 # inside the managed server block. Pi may adapt it to the site's needs.
 location / {
@@ -110,7 +113,6 @@ location / {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 NGINX_APP
-fi
 chmod +x ops/deploy.sh ops/ship.sh ops/status.sh ops/backup.sh ops/restore.sh
 ln -sf "$APP/ops/deploy.sh" /usr/local/bin/deploy-web
 ln -sf "$APP/ops/ship.sh" /usr/local/bin/ship-web
@@ -130,10 +132,10 @@ Environment=DATA_DIR=/website/data
 Environment=DATABASE_URL=postgresql:///web?host=/var/run/postgresql
 Environment=NODE_ENV=production
 Environment=HOME=/tmp
-Environment=NODE_OPTIONS=--max-old-space-size=224
+Environment=NODE_OPTIONS=--max-old-space-size=` + mem.nodeHeapMB + `
 CPUWeight=200
-MemoryHigh=288M
-MemoryMax=384M
+MemoryHigh=` + mem.webHigh + `
+MemoryMax=` + mem.webMax + `
 TasksMax=128
 UMask=0027
 NoNewPrivileges=true
@@ -147,7 +149,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictRealtime=true
-ExecStart=/usr/local/bin/npm start
+ExecStart=/usr/local/bin/node server.js
 Restart=on-failure
 RestartSec=1
 StandardOutput=journal
@@ -169,8 +171,8 @@ Type=oneshot
 ExecStart=/usr/local/bin/backup-web
 TimeoutStartSec=30min
 CPUWeight=25
-MemoryHigh=256M
-MemoryMax=384M
+MemoryHigh=` + mem.backupHigh + `
+MemoryMax=` + mem.backupMax + `
 TasksMax=128
 Nice=10
 IOSchedulingClass=best-effort
@@ -206,7 +208,6 @@ if ! dpkg-query -W libnginx-mod-http-brotli-filter libnginx-mod-http-brotli-stat
 fi
 cat >/etc/nginx/conf.d/90-cloud-performance.conf <<'NGINX_PERF'
 server_tokens off;
-http2 on;
 etag on;
 
 gzip on;
@@ -262,10 +263,7 @@ systemctl reload nginx
 
 git config user.name Pi
 git config user.email ` + shellQuote(adminEmail) + `
-git add -- .gitignore AGENTS.md ops/deploy.sh ops/ship.sh ops/status.sh ops/backup.sh ops/restore.sh
-[ "$CREATED_PACKAGE" -eq 0 ] || git add -- package.json
-[ "$CREATED_SERVER" -eq 0 ] || git add -- server.js
-[ "$CREATED_NGINX" -eq 0 ] || git add -- ops/nginx.conf
+git add -- .gitignore AGENTS.md ops/deploy.sh ops/ship.sh ops/status.sh ops/backup.sh ops/restore.sh "${starter_files[@]}"
 if ! git diff --cached --quiet; then
   git commit -m 'Configure web server' >/dev/null
 fi

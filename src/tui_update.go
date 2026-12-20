@@ -3,17 +3,25 @@ package main
 import (
 	tea "charm.land/bubbletea/v2"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 )
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
+		m.width, m.height, m.page = msg.Width, msg.Height, 0
 		return m, nil
 	case tea.PasteMsg:
 		text := strings.TrimSpace(msg.Content)
-		if m.editingDomain {
+		if m.regionPicker != nil {
+			p := m.regionPicker
+			p.query, p.cursor, _ = insertSingleLine(p.query, p.cursor, text, 32)
+			p.pos = 0
+		} else if p := m.portPrompt; p != nil {
+			p.value, p.cursor, _ = insertSingleLine(p.value, p.cursor, text, 32)
+		} else if m.editingDomain {
 			var changed bool
 			m.domainInput, m.domainCursor, changed = insertSingleLine(m.domainInput, m.domainCursor, text, 253)
 			if changed {
@@ -27,17 +35,58 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+	case capacityDoneMsg:
+		if msg.request == m.capacity {
+			m.capacity = &capacityPreview{table: msg.table}
+		}
+		return m, nil
 	case tickMsg:
 		m.frame++
+		if !m.retryAt.IsZero() && !time.Time(msg).Before(m.retryAt) && m.screen == screenServer && !m.busy && !m.refreshing {
+			next, cmd := m.updateServer("r")
+			return next, tea.Batch(tick(), cmd)
+		}
 		if m.screen == screenBilling && !m.busy && !m.refreshing && m.state.Account != "" && m.frame%40 == 0 {
 			m.refreshing = true
 			return m, tea.Batch(tick(), fullDetectCmd(m.cfg, m.state.Account, m.state.Accounts))
 		}
 		return m, tick()
+	case oracleSession:
+		if m.providerChoice != chooseOracle {
+			return m, nil
+		}
+		p, ok := m.cfg.provider.(oracleProvider)
+		resuming := ok && m.refreshing && m.cloudLoaded && m.state.Account == msg.client.account() && p.region == msg.client.region
+		m.oracle = msg
+		m.refreshing = false
+		m.busy, m.statusText, m.screen = false, "", screenAccount
+		if msg.homeRegion == "" {
+			return m, nil
+		}
+		if err := m.rememberOracleRegion(msg.homeRegion); err != nil {
+			return m.showError(screenAccount, err, err.Error())
+		}
+		m.cfg.selectOracle(msg.client)
+		if !resuming {
+			m.resetAccountTransient()
+			m.state = cloudState{Account: m.cfg.Account}
+			p = oracleProvider{}
+		}
+		p.oracleClient = msg.client
+		m.cfg.provider = p
+		m.screen, m.refreshing, m.autoRoute = screenServer, true, true
+		return m, fullDetectCmd(m.cfg, m.cfg.Account, nil)
 	case detectedMsg:
+		if m.providerChoice != chooseGoogle {
+			return m, nil
+		}
 		m.busy = false
 		if msg.err != nil {
 			m.refreshing = false
+			if m.screen == screenLoading {
+				m.screen = screenAccount
+				m.statusText = ""
+			}
 			return m.showError(m.screen, msg.err, msg.err.Error())
 		}
 
@@ -86,6 +135,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusText = ""
 		if msg.err != nil {
 			m.lastErr, m.lastOutput = msg.err, msg.err.Error()
+			if m.providerChoice == chooseOracle {
+				m.resetAccountTransient()
+				m.state = cloudState{}
+				m.cfg.provider = nil
+				m.oracle.problem = msg.err.Error()
+				m.screen = screenAccount
+				return m, nil
+			}
 			if m.autoRoute {
 				m.autoRoute = false
 				return m.showError(m.screen, msg.err, msg.err.Error())
@@ -95,13 +152,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		old := m.state
-		oldServicesLoaded := m.servicesLoaded && old.Account == msg.account
+		oldServicesLoaded := m.servicesLoaded && old.Account == msg.account && old.Instance.ID == msg.state.Instance.ID
 		m.state = msg.state
+		if p, ok := m.cfg.provider.(oracleProvider); ok {
+			p.instanceID, p.ip = m.state.Instance.ID, m.state.StaticIP
+			p.enhanced = msg.oracleEnhanced
+			m.cfg.provider = p
+			m.vmScanAccount = msg.account
+			if m.screen == screenLoading {
+				m.screen = screenServer
+			}
+		}
 		if oldServicesLoaded {
 			m.state.SSHReady = old.SSHReady
 			m.state.SystemReady = old.SystemReady
 			m.state.PiReady = old.PiReady
-			m.state.ChatGPTReady = old.ChatGPTReady
 			m.state.GitHubReady = old.GitHubReady
 			m.state.WebInstalled = old.WebInstalled
 			m.state.WebReady = old.WebReady
@@ -133,6 +198,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		var cmds []tea.Cmd
+		if p, ok := m.cfg.provider.(oracleProvider); ok && !m.state.VMExists {
+			cmds = append(cmds, m.checkCapacity(p.oracleClient))
+		}
 		if m.state.VMExists {
 			m.servicesRefreshing = true
 			if !oldServicesLoaded {
@@ -155,7 +223,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.state.Account != "" && !m.vmScanBusy && m.vmScanAccount != m.state.Account && !m.state.VMExists {
+		if m.providerChoice == chooseGoogle && m.state.Account != "" && !m.vmScanBusy && m.vmScanAccount != m.state.Account && !m.state.VMExists {
 			m.vmScanBusy = true
 			cmds = append(cmds, scanVMsCmd(m.state.Account, m.cfg.Project, m.cfg.zone()))
 		}
@@ -164,10 +232,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 	case servicesDetectedMsg:
-		if msg.account != m.state.Account {
+		if msg.account != m.state.Account || msg.instanceID != m.state.Instance.ID {
 			return m, nil
 		}
 		m.servicesRefreshing = false
+		if len(m.steps) > 0 {
+			// This probe predates the setup currently changing the server.
+			return m, nil
+		}
 		if msg.err != nil {
 			m.lastErr = msg.err
 			m.lastOutput = msg.err.Error()
@@ -175,11 +247,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.servicesLoaded = true
-		m.statusText = ""
 		m.state.SSHReady = msg.state.SSHReady
 		m.state.SystemReady = msg.state.SystemReady
 		m.state.PiReady = msg.state.PiReady
-		m.state.ChatGPTReady = msg.state.ChatGPTReady
 		m.state.GitHubReady = msg.state.GitHubReady
 		m.state.WebInstalled = msg.state.WebInstalled
 		m.state.WebReady = msg.state.WebReady
@@ -191,25 +261,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncMenu()
 		return m, nil
 	case vmScanMsg:
-		m.vmScanBusy = false
 		if msg.account != m.state.Account {
 			return m, nil
 		}
+		m.vmScanBusy = false
 		m.vmScanAccount, m.otherVMs, m.otherVMCount = msg.account, msg.vms, msg.count
 		return m, nil
 	case stepDoneMsg:
+		if msg.cfg.Account != m.cfg.Account || msg.index != m.stepIndex || msg.index < 0 || msg.index >= len(m.steps) {
+			return m, nil
+		}
 		m.busy = false
 		m.cfg = msg.cfg
 		m.lastOutput, m.lastCommand = msg.output, msg.command
-		if msg.index < 0 || msg.index >= len(m.steps) {
-			return m, nil
-		}
 		if msg.err != nil {
-			if errors.Is(msg.err, errChatGPTAuthRequired) {
-				m.steps[msg.index].State = 1
-				m.statusText = "ChatGPT login"
-				return m, chatGPTAuthCmd(m.cfg)
-			}
 			if errors.Is(msg.err, errGitHubAuthRequired) {
 				m.steps[msg.index].State = 1
 				m.statusText = "GitHub login"
@@ -220,19 +285,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if err := saveConfig(m.cfg); err != nil {
 					return m.showError(screenServer, err, err.Error())
 				}
-				m.lastErr = nil
-				m.steps[msg.index].State = 2
-				m.steps[msg.index].Detail = "pending DNS"
-				if msg.index == 12 && len(m.steps) > 13 {
-					m.steps[13].State = 2
-					m.steps[13].Detail = "deferred"
-				}
-				m.stepIndex = 14
-				m.steps[m.stepIndex].State = 1
-				m.busy = true
-				return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
+				return m.skipHTTPS("pending DNS")
 			}
 			m.steps[msg.index].State = 3
+			if errors.Is(msg.err, errHostCapacity) && m.steps[msg.index].Name == stepVM {
+				m.retryAt = time.Now().Add(capacityRetryInterval)
+				m.steps[msg.index].Detail = "Waiting for A1 capacity"
+				m.lastErr = msg.err
+				return m, nil
+			}
 			detail := shortError(msg.err)
 			for _, line := range nonEmptyLines(msg.output) {
 				if strings.Contains(strings.ToUpper(line), "ERROR") {
@@ -244,32 +305,64 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastErr = msg.err
 			return m, nil
 		}
+		if p, ok := m.cfg.provider.(oracleProvider); ok && m.steps[msg.index].Name == stepVM {
+			// stepVM returns only after verifying this running instance and its address.
+			m.state.VMExists, m.state.StaticIP = true, p.ip
+			m.state.Instance = instanceInfo{ID: p.instanceID, Status: "RUNNING", MachineType: oracleShape}
+		}
 		m.steps[msg.index].State = 2
 		m.steps[msg.index].Detail = msg.detail
 		m.stepIndex = msg.index + 1
 		if m.stepIndex >= len(m.steps) {
 			m.steps = nil
+			m.menuPos = 0
+			// Oracle already verified the target. Refresh only the services setup changed.
+			if _, ok := m.cfg.provider.(oracleProvider); ok && m.state.VMExists {
+				m.cloudLoaded, m.servicesLoaded, m.servicesRefreshing = true, false, true
+				m.statusText = ""
+				m.syncMenu()
+				return m, servicesDetectCmd(m.cfg, m.state)
+			}
+			// Don't offer to resume setup using the pre-provisioning checks.
+			m.cloudLoaded, m.servicesLoaded = false, false
 			m.refreshing = true
 			m.statusText = "Checking cloud"
 			return m, fullDetectCmd(m.cfg, m.state.Account, m.state.Accounts)
 		}
 		m.steps[m.stepIndex].State = 1
 		m.busy = true
-		return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
+		return m, m.runCurrentStep()
 	case provisionAuthDoneMsg:
 		m.statusText = ""
 		if msg.err != nil {
 			return m.Update(stepDoneMsg{index: m.stepIndex, cfg: m.cfg, err: msg.err, output: msg.err.Error()})
 		}
 		m.busy = true
-		return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
+		return m, m.runCurrentStep()
 	case authDoneMsg:
+		if m.providerChoice == chooseOracle {
+			if msg.err != nil {
+				return m.Update(oracleSession{problem: "Oracle API key setup cancelled or failed."})
+			}
+			m.statusText = "Verifying home region"
+			return m, m.checkSession()
+		}
 		m.busy = true
 		if msg.err != nil {
 			m.lastErr = msg.err
 			m.lastOutput = msg.err.Error()
 		}
-		return m, detectCmd(m.cfg)
+		return m, m.checkSession()
+	case portDoneMsg:
+		m.busy = false
+		if msg.err != nil {
+			return m.showError(screenServer, msg.err, msg.err.Error())
+		}
+		m.statusText = fmt.Sprintf("%s port %d open", msg.protocol, msg.port)
+		if msg.closing {
+			m.statusText = fmt.Sprintf("%s port %d · public rule removed", msg.protocol, msg.port)
+		}
+		return m, nil
 	case actionDoneMsg:
 		m.busy = false
 		m.cfg = msg.cfg
@@ -283,8 +376,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cfg = msg.cfg
 		m.billingID = msg.billingID
 		m.confirm = confirmNone
-		m.startProvisionAt(5)
-		return m, runStepCmd(5, m.cfg, m.billingID)
+		return m.startFrom(stepVM)
 	case renameDoneMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -320,21 +412,44 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}
+	switch k {
+	case "pgup":
+		_, m.page = m.viewport(-1)
+		return m, nil
+	case "pgdown":
+		_, m.page = m.viewport(1)
+		return m, nil
+	}
+	m.page = 0
+	if m.regionPicker != nil {
+		return m.updateOracleRegion(key)
+	}
+	if m.portPrompt != nil {
+		return m.updatePortInput(key)
+	}
 	if m.editingDomain {
 		return m.updateDomainInput(key)
 	}
 	if m.editingSite {
 		return m.updateSiteInput(key)
 	}
-	if k == "a" && m.state.Gcloud && len(m.state.Accounts) > 0 && m.screen != screenAccount {
+	if k == "a" && !m.busy && m.screen != screenAccount && ((m.state.Gcloud && len(m.state.Accounts) > 0) || (m.providerChoice == chooseOracle && m.screen == screenServer && !m.refreshing)) {
 		m.autoRoute = false
+		m.retryAt = time.Time{}
 		m.confirm = confirmNone
 		m.screen = screenAccount
 		m.accountPos = activeAccountPos(m.state.Accounts, m.state.Account)
 		return m, nil
 	}
 
+	if k == "esc" && !m.busy && (m.screen == screenNeedGcloud || m.screen == screenAccount) {
+		next := initialModel(m.cfg)
+		next.width, next.height, next.providerChoice = m.width, m.height, m.providerChoice
+		return next, nil
+	}
 	switch m.screen {
+	case screenProvider:
+		return m.updateProvider(k)
 	case screenLoading:
 		if k == "q" {
 			return m, tea.Quit
@@ -344,8 +459,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter", "o":
 			return m, openBrowserCmd(gcloudURL)
 		case "r":
-			m.busy = true
-			return m, detectCmd(m.cfg)
+			m.screen, m.busy = screenLoading, true
+			return m, m.checkSession()
 		case "q":
 			return m, tea.Quit
 		}

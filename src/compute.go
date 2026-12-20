@@ -184,22 +184,6 @@ func ensureVM(cfg config) (commandResult, error) {
 		"--tags="+networkTag, "--no-service-account", "--no-scopes", "--no-deletion-protection", "--quiet")
 }
 
-func waitForSSH(cfg config) (commandResult, error) {
-	var last commandResult
-	var err error
-	for i := 0; i < 30; i++ {
-		last, err = runTimeout(15*time.Second, "gcloud", "compute", "ssh", vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--command=echo CLOUD_OK", "--quiet")
-		if err == nil && strings.Contains(last.Stdout, "CLOUD_OK") {
-			return last, nil
-		}
-		time.Sleep(3 * time.Second)
-	}
-	if err == nil {
-		err = errors.New("SSH not ready")
-	}
-	return last, err
-}
-
 func renameSiteCmd(cfg config, name, domain string) tea.Cmd {
 	return func() tea.Msg {
 		r, err := runTimeout(60*time.Second, "gcloud", "projects", "update", cfg.Project, "--name="+name, "--quiet")
@@ -220,9 +204,23 @@ func renameSiteCmd(cfg config, name, domain string) tea.Cmd {
 	}
 }
 
+func (googleProvider) serverStatus(cfg config) (commandResult, error) {
+	return runTimeout(30*time.Second, "gcloud", "compute", "instances", "describe", vmName,
+		"--project="+cfg.Project, "--zone="+cfg.zone(), "--format=value(status)")
+}
+
+func (googleProvider) power(cfg config, action string) (commandResult, error) {
+	return runTimeout(3*time.Minute, "gcloud", "compute", "instances", action, vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+}
+
+func (googleProvider) removeVM(cfg config) (commandResult, error) {
+	return runTimeout(4*time.Minute, "gcloud", "compute", "instances", "delete", vmName,
+		"--project="+cfg.Project, "--zone="+cfg.zone(), "--delete-disks=all", "--quiet")
+}
+
 func lifecycleCmd(name string, cfg config, action string) tea.Cmd {
 	return func() tea.Msg {
-		r, e := runTimeout(3*time.Minute, "gcloud", "compute", "instances", action, vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+		r, e := cfg.provider.power(cfg, action)
 		return actionDoneMsg{name, cfg, usefulOutput(r), e}
 	}
 }
@@ -230,8 +228,7 @@ func lifecycleCmd(name string, cfg config, action string) tea.Cmd {
 func rebuildCmd(cfg config, billingID string) tea.Cmd {
 	return func() tea.Msg {
 		var all commandResult
-		statusResult, err := runTimeout(30*time.Second, "gcloud", "compute", "instances", "describe", vmName,
-			"--project="+cfg.Project, "--zone="+cfg.zone(), "--format=value(status)")
+		statusResult, err := cfg.provider.serverStatus(cfg)
 		all = mergeResult(all, statusResult)
 		if err != nil {
 			if looksNotFound(usefulOutput(statusResult)) {
@@ -245,8 +242,7 @@ func rebuildCmd(cfg config, billingID string) tea.Cmd {
 		switch status {
 		case "RUNNING":
 		case "TERMINATED", "STOPPED":
-			start, startErr := runTimeout(3*time.Minute, "gcloud", "compute", "instances", "start", vmName,
-				"--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+			start, startErr := cfg.provider.power(cfg, "start")
 			all = mergeResult(all, start)
 			if startErr != nil {
 				return actionDoneMsg{"Rebuild", cfg, usefulOutput(all), startErr}
@@ -255,29 +251,31 @@ func rebuildCmd(cfg config, billingID string) tea.Cmd {
 			ssh, sshErr := waitForSSH(cfg)
 			all = mergeResult(all, ssh)
 			if sshErr != nil {
-				_, _ = runTimeout(3*time.Minute, "gcloud", "compute", "instances", "stop", vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+				_, _ = cfg.provider.power(cfg, "stop")
 				return actionDoneMsg{"Rebuild", cfg, usefulOutput(all), fmt.Errorf("cannot back up before rebuild: %w", sshErr)}
 			}
 		default:
 			return actionDoneMsg{"Rebuild", cfg, usefulOutput(all), fmt.Errorf("VM is %s; retry rebuild when it is running or stopped", status)}
 		}
 
-		backup, backupErr := runRemoteBash(cfg, 10*time.Minute, "/usr/local/bin/backup-web")
+		// Never remove a disk after backing up to a different repository than
+		// the one the replacement server will restore from.
+		backupScript := "test -n " + shellQuote(cfg.Repo) + " && test \"$(git -C /website/app remote get-url origin)\" = " + shellQuote("git@github.com:"+cfg.Repo+".git") + " && /usr/local/bin/backup-web"
+		backup, backupErr := runRemoteBash(cfg, 10*time.Minute, backupScript)
 		all = mergeResult(all, backup)
 		if backupErr != nil {
 			if started {
-				stop, _ := runTimeout(3*time.Minute, "gcloud", "compute", "instances", "stop", vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+				stop, _ := cfg.provider.power(cfg, "stop")
 				all = mergeResult(all, stop)
 			}
 			return actionDoneMsg{"Rebuild", cfg, usefulOutput(all), fmt.Errorf("pre-rebuild backup failed: %w", backupErr)}
 		}
 
-		deleted, deleteErr := runTimeout(4*time.Minute, "gcloud", "compute", "instances", "delete", vmName,
-			"--project="+cfg.Project, "--zone="+cfg.zone(), "--delete-disks=all", "--quiet")
+		deleted, deleteErr := cfg.provider.removeVM(cfg)
 		all = mergeResult(all, deleted)
 		if deleteErr != nil {
 			if started {
-				stop, _ := runTimeout(3*time.Minute, "gcloud", "compute", "instances", "stop", vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
+				stop, _ := cfg.provider.power(cfg, "stop")
 				all = mergeResult(all, stop)
 			}
 			return actionDoneMsg{"Rebuild", cfg, usefulOutput(all), deleteErr}
@@ -291,12 +289,12 @@ func destroyCmd(cfg config, releaseIP bool) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		var all commandResult
-		r, e := run(ctx, "gcloud", "compute", "instances", "delete", vmName, "--project="+cfg.Project, "--zone="+cfg.zone(), "--delete-disks=all", "--quiet")
+		r, e := cfg.provider.removeVM(cfg)
 		all = mergeResult(all, r)
 		if e != nil && !looksNotFound(usefulOutput(r)) {
 			return actionDoneMsg{"Destroy", cfg, usefulOutput(all), e}
 		}
-		if releaseIP {
+		if _, google := cfg.provider.(googleProvider); google && releaseIP {
 			r, e = run(ctx, "gcloud", "compute", "addresses", "delete", addressName, "--project="+cfg.Project, "--region="+cfg.region(), "--quiet")
 			all = mergeResult(all, r)
 			if e != nil && !looksNotFound(usefulOutput(r)) {

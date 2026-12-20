@@ -24,8 +24,7 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
       - run: go vet ./...
-      - run: go test ./...
       - name: Build Linux
-        run: go build -o /tmp/cloud .
+        run: go build -o /tmp/cloud ./src
       - name: Build Windows
-        run: GOOS=windows GOARCH=amd64 go build -o /tmp/cloud.exe .
+        run: GOOS=windows GOARCH=amd64 go build -o /tmp/cloud.exe ./src

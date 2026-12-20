@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"time"
 )
 
 type externalAction int
@@ -19,34 +18,24 @@ const (
 )
 
 func runExternalSession(action externalAction, cfg config) error {
-	ssh, err := exec.LookPath("ssh")
-	if err != nil {
-		return fmt.Errorf("OpenSSH client not found in PATH")
-	}
-
-	prepared, err := runTimeout(90*time.Second, "gcloud", "compute", "config-ssh", "--project="+cfg.Project, "--quiet")
-	if err != nil {
-		return fmt.Errorf("prepare SSH config: %w\n%s", err, usefulOutput(prepared))
-	}
-
-	host := vmName + "." + cfg.zone() + "." + cfg.Project
-	var name string
-	var args []string
+	var name, command string
 	switch action {
 	case externalSSH:
 		name = "SSH"
-		args = []string{"-tt", host}
 	case externalPi:
 		name = "Pi"
-		args = []string{"-tt", host, "cd /website/app && exec pi"}
+		command = "cd /website/app && exec pi"
 	case externalPicogram:
 		name = "Picogram"
-		args = []string{"-tt", host, picogramCommand}
+		command = picogramCommand
 	default:
 		return nil
 	}
 
-	cmd := exec.Command(ssh, args...)
+	cmd, err := interactiveSSH(cfg, command)
+	if err != nil {
+		return err
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
 	// Bubble Tea has just released the console. Discard pending menu key events
@@ -60,7 +49,12 @@ func runExternalSession(action externalAction, cfg config) error {
 	// its own console event and can handle it normally.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
-	err = cmd.Run()
+	if action == externalPi || action == externalPicogram {
+		err = connectChatGPT(cfg)
+	}
+	if err == nil {
+		err = cmd.Run()
+	}
 	signal.Stop(interrupts)
 
 	flushConsoleInput()

@@ -7,17 +7,19 @@ import (
 )
 
 type config struct {
-	Projects      map[string]string `json:"projects,omitempty"`
-	Names         map[string]string `json:"names,omitempty"`
-	Domains       map[string]string `json:"domains,omitempty"`
-	HTTPSDeferred map[string]bool   `json:"https_deferred,omitempty"`
-	Billing       map[string]string `json:"billing,omitempty"`
-	Regions       map[string]string `json:"regions,omitempty"`
-	Repos         map[string]string `json:"repos,omitempty"`
-	Disabled      map[string]bool   `json:"disabled,omitempty"`
-	Account       string            `json:"-"`
-	Project       string            `json:"-"`
-	Repo          string            `json:"-"`
+	provider          cloudProvider
+	OracleLoginRegion string            `json:"oracle_login_region,omitempty"`
+	Projects          map[string]string `json:"projects,omitempty"`
+	Names             map[string]string `json:"names,omitempty"`
+	Domains           map[string]string `json:"domains,omitempty"`
+	HTTPSDeferred     map[string]bool   `json:"https_deferred,omitempty"`
+	Billing           map[string]string `json:"billing,omitempty"`
+	Regions           map[string]string `json:"regions,omitempty"`
+	Repos             map[string]string `json:"repos,omitempty"`
+	Disabled          map[string]bool   `json:"disabled,omitempty"`
+	Account           string            `json:"-"`
+	Project           string            `json:"-"`
+	Repo              string            `json:"-"`
 }
 
 func (c config) projectFor(account string) string { return c.Projects[account] }
@@ -124,6 +126,7 @@ func billingHas(items []billingAccount, id string) bool {
 }
 
 type instanceInfo struct {
+	ID          string `json:"-"`
 	Status      string `json:"status"`
 	MachineType string `json:"machineType"`
 	Disks       []struct {
@@ -157,7 +160,6 @@ type cloudState struct {
 	SSHReady       bool
 	SystemReady    bool
 	PiReady        bool
-	ChatGPTReady   bool
 	GitHubReady    bool
 	WebInstalled   bool
 	WebReady       bool
@@ -172,7 +174,6 @@ type serviceState struct {
 	SSHReady     bool
 	SystemReady  bool
 	PiReady      bool
-	ChatGPTReady bool
 	GitHubReady  bool
 	WebInstalled bool
 	WebReady     bool
@@ -188,9 +189,8 @@ type existingVM struct{ Project, Name, Zone, Status string }
 type commandResult struct{ Stdout, Stderr, Command string }
 
 var (
-	errChatGPTAuthRequired = errors.New("ChatGPT login required")
-	errGitHubAuthRequired  = errors.New("GitHub login required")
-	errDNSRequired         = errors.New("DNS record required")
+	errGitHubAuthRequired = errors.New("GitHub login required")
+	errDNSRequired        = errors.New("DNS record required")
 )
 
 type detectedMsg struct {
@@ -199,18 +199,23 @@ type detectedMsg struct {
 }
 
 type fullDetectedMsg struct {
-	account string
-	state   cloudState
-	err     error
+	oracleEnhanced bool
+	account        string
+	state          cloudState
+	err            error
 }
 
 type servicesDetectedMsg struct {
-	account string
-	state   serviceState
-	err     error
+	account    string
+	instanceID string
+	state      serviceState
+	err        error
 }
 
-func detectCmd(cfg config) tea.Cmd {
+func (m model) checkSession() tea.Cmd {
+	if m.providerChoice == chooseOracle {
+		return checkOracleSession
+	}
 	return func() tea.Msg {
 		s, err := detectSession()
 		return detectedMsg{s, err}
@@ -219,6 +224,10 @@ func detectCmd(cfg config) tea.Cmd {
 
 func fullDetectCmd(cfg config, account string, accounts []string) tea.Cmd {
 	return func() tea.Msg {
+		if p, ok := cfg.provider.(oracleProvider); ok {
+			inventory, err := p.inspect()
+			return fullDetectedMsg{account: account, state: inventory.cloudState(p.oracleClient), oracleEnhanced: inventory.enhanced, err: err}
+		}
 		s, err := detectCloud(cfg, account, accounts)
 		return fullDetectedMsg{account: account, state: s, err: err}
 	}
@@ -227,6 +236,6 @@ func fullDetectCmd(cfg config, account string, accounts []string) tea.Cmd {
 func servicesDetectCmd(cfg config, base cloudState) tea.Cmd {
 	return func() tea.Msg {
 		s, err := detectServices(cfg, base)
-		return servicesDetectedMsg{account: base.Account, state: s, err: err}
+		return servicesDetectedMsg{account: base.Account, instanceID: base.Instance.ID, state: s, err: err}
 	}
 }

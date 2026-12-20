@@ -35,12 +35,6 @@ func switchGoogleAccountCmd(account string) tea.Cmd {
 
 type provisionAuthDoneMsg struct{ err error }
 
-func chatGPTAuthCmd(cfg config) tea.Cmd {
-	cmd := exec.Command(os.Args[0], "__chatgpt-auth", cfg.Project, cfg.zone())
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return provisionAuthDoneMsg{err} })
-}
-
 func githubAuthCmd() tea.Cmd {
 	gh := ghPath()
 	if gh == "" {
@@ -96,20 +90,19 @@ func (w *googleAuthWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runChatGPTAuth(project, zone string) error {
+func connectChatGPT(cfg config) error {
+	r, err := cfg.provider.runSSH(cfg, 45*time.Second, "pi auth check --provider openai-codex")
+	if strings.TrimSpace(r.Stdout) != "not_ready" {
+		return err
+	}
+	cmd, err := interactiveSSH(cfg, "exec pi auth login openai-codex --no-browser")
+	if err != nil {
+		return err
+	}
 	const url = "https://auth.openai.com/codex/device"
-	fmt.Fprintln(os.Stdout)
-	fmt.Fprintln(os.Stdout, "ChatGPT")
-	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(os.Stdout, "\nChatGPT")
 	renderQR(os.Stdout, url)
-	fmt.Fprintln(os.Stdout, url)
-	fmt.Fprintln(os.Stdout)
-	fmt.Fprintln(os.Stdout, "Use the code shown below.")
-	fmt.Fprintln(os.Stdout)
-
-	remote := "exec pi auth login openai-codex --no-browser"
-	cmd := exec.Command("gcloud", "compute", "ssh", vmName,
-		"--project="+project, "--zone="+zone, "--command="+remote, "--", "-t")
+	fmt.Printf("%s\n\nUse the code shown below.\n\n", url)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

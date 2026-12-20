@@ -81,65 +81,77 @@ func scanExistingVMs(ctx context.Context, managedProject, managedZone string) ([
 	return all, count
 }
 
-func runStepCmd(index int, cfg config, billingID string) tea.Cmd {
+func (m model) runCurrentStep() tea.Cmd {
+	index := m.stepIndex
+	name := m.steps[index].Name
+	cfg, billingID := m.cfg, m.billingID
 	return func() tea.Msg {
-		newCfg, detail, r, err := runProvisionStep(index, cfg, billingID)
+		if index == 0 {
+			if r, err := ensureGitHubLogin(); err != nil {
+				return stepDoneMsg{index, cfg, "", usefulOutput(r), r.Command, err}
+			}
+		}
+		newCfg, detail, r, err := runProvisionStep(name, cfg, billingID)
 		return stepDoneMsg{index, newCfg, detail, usefulOutput(r), r.Command, err}
 	}
 }
 
-func runProvisionStep(index int, cfg config, billingID string) (config, string, commandResult, error) {
+func (googleProvider) runInfrastructureStep(name stepName, cfg config, billingID string) (config, string, commandResult, error) {
 	var zero commandResult
-	switch index {
-	case 0:
+	switch name {
+	case stepProject:
 		return ensureProject(cfg)
-	case 1:
+	case stepBilling:
 		if cfg.Project == "" || billingID == "" {
 			return cfg, "", zero, errors.New("billing is not selected")
 		}
 		r, err := runTimeout(90*time.Second, "gcloud", "billing", "projects", "link", cfg.Project, "--billing-account="+billingID, "--quiet")
 		return cfg, "", r, err
-	case 2:
+	case stepCompute:
 		r, err := runTimeout(3*time.Minute, "gcloud", "services", "enable", "compute.googleapis.com", "--project="+cfg.Project, "--quiet")
 		return cfg, "", r, err
-	case 3:
+	case stepNetwork:
 		r, err := ensureNetwork(cfg)
 		return cfg, "", r, err
-	case 4:
+	case stepAddress:
 		r, ip, err := ensureAddress(cfg)
 		return cfg, ip, r, err
-	case 5:
+	case stepVM:
 		r, err := ensureVM(cfg)
 		return cfg, "e2-micro", r, err
-	case 6:
+	default:
+		return cfg, "", zero, fmt.Errorf("unknown Google setup step %q", name)
+	}
+}
+
+func runProvisionStep(name stepName, cfg config, billingID string) (config, string, commandResult, error) {
+	switch name {
+	case stepSSH:
 		r, err := waitForSSH(cfg)
 		return cfg, "", r, err
-	case 7:
+	case stepSystem:
 		r, err := setupSystem(cfg)
-		return cfg, "1 GB + 1 GB swap", r, err
-	case 8:
+		return cfg, cfg.provider.memory().swapLabel, r, err
+	case stepPi:
 		r, err := installPi(cfg)
-		return cfg, "Pi CLI", r, err
-	case 9:
-		r, err := ensureChatGPT(cfg)
 		return cfg, chatGPTModel + " · " + chatGPTEffort, r, err
-	case 10:
+	case stepGitHub:
 		newCfg, r, err := ensureGitHub(cfg)
 		return newCfg, newCfg.Repo, r, err
-	case 11:
+	case stepWeb:
 		r, err := setupWeb(cfg)
 		return cfg, "Node · Postgres · systemd · Nginx", r, err
-	case 12:
+	case stepDNS:
 		r, err := ensureDNS(cfg)
 		return cfg, cfg.domainFor(cfg.Account), r, err
-	case 13:
+	case stepHTTPS:
 		r, err := ensureHTTPS(cfg)
 		return cfg, cfg.domainFor(cfg.Account), r, err
-	case 14:
+	case stepVerify:
 		r, err := verifyServer(cfg)
 		return cfg, "ready", r, err
 	default:
-		return cfg, "", zero, fmt.Errorf("unknown step %d", index)
+		return cfg.provider.runInfrastructureStep(name, cfg, billingID)
 	}
 }
 

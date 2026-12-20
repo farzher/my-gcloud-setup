@@ -24,7 +24,8 @@ const (
 type screen int
 
 const (
-	screenLoading screen = iota
+	screenProvider screen = iota
+	screenLoading
 	screenNeedGcloud
 	screenAccount
 	screenBilling
@@ -41,22 +42,23 @@ const (
 	confirmNone confirmKind = iota
 	confirmRebuild
 	confirmDestroy
+	confirmResize
 )
-
-type provisionStep struct {
-	Name   string
-	State  int // 0 pending, 1 running, 2 done, 3 failed
-	Detail string
-}
 
 type model struct {
 	screen screen
 	width  int
 	height int
 	frame  int
+	page   int // First visible row, one-based; zero follows keyboard focus.
 
-	cfg   config
-	state cloudState
+	cfg            config
+	state          cloudState
+	providerChoice providerChoice
+	oracle         oracleSession
+	regionPicker   *oracleRegionPicker
+	capacity       *capacityPreview
+	retryAt        time.Time
 
 	billingID       string
 	billingPos      int
@@ -75,12 +77,14 @@ type model struct {
 	siteCursor  int
 	siteError   string
 
+	portPrompt *portPrompt
+
 	editingDomain bool
 	domainInput   string
 	domainCursor  int
 	domainError   string
 
-	steps              []provisionStep
+	steps              provisionPlan
 	stepIndex          int
 	busy               bool
 	refreshing         bool
@@ -149,35 +153,37 @@ type billingActionMsg struct {
 }
 
 var (
-	accent = lipgloss.Color("#C084FC")
-	green  = lipgloss.Color("#86EFAC")
-	yellow = lipgloss.Color("#FDE68A")
-	red    = lipgloss.Color("#FCA5A5")
-	muted  = lipgloss.Color("#7C8394")
-	bright = lipgloss.Color("#F4F4F5")
+	accent = lipgloss.Color("#62DDCF")
+	green  = lipgloss.Color("#8CDEAA")
+	yellow = lipgloss.Color("#F2C77E")
+	red    = lipgloss.Color("#FF909A")
+	muted  = lipgloss.Color("#97A6BC")
+	bright = lipgloss.Color("#EAF0FA")
 
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(bright)
-	accentStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	mutedStyle  = lipgloss.NewStyle().Foreground(muted)
-	goodStyle   = lipgloss.NewStyle().Foreground(green)
-	warnStyle   = lipgloss.NewStyle().Foreground(yellow)
-	badStyle    = lipgloss.NewStyle().Foreground(red)
+	edge          = lipgloss.Color("#45546C")
+	trackStyle    = lipgloss.NewStyle().Foreground(edge)
+	selectedStyle = lipgloss.NewStyle().Background(lipgloss.Color("#173A40")).Foreground(accent).Bold(true)
+	titleStyle    = lipgloss.NewStyle().Bold(true).Foreground(bright)
+	accentStyle   = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	mutedStyle    = lipgloss.NewStyle().Foreground(muted)
+	goodStyle     = lipgloss.NewStyle().Foreground(green)
+	warnStyle     = lipgloss.NewStyle().Foreground(yellow)
+	badStyle      = lipgloss.NewStyle().Foreground(red)
 )
 
 func initialModel(cfg config) model {
-	m := model{screen: screenLoading, cfg: cfg, autoRoute: true}
-	m.syncMenu()
-	return m
+	cfg.provider = nil
+	cfg.Account, cfg.Project, cfg.Repo = "", "", ""
+	return model{screen: screenProvider, cfg: cfg, autoRoute: true}
 }
 
 func resumedModel(m model) model {
 	m.screen = screenServer
 	m.external = externalNone
 	m.busy = false
-	m.refreshing = false
+	// Keep the last dashboard visible while the session and VM are rechecked.
+	m.refreshing = true
 	m.servicesRefreshing = false
-	m.cloudLoaded = false
-	m.servicesLoaded = false
 	m.autoRoute = true
 	m.steps = nil
 	m.lastErr, m.lastOutput, m.lastCommand = nil, "", ""
@@ -186,7 +192,12 @@ func resumedModel(m model) model {
 	return m
 }
 
-func (m model) Init() tea.Cmd { return tea.Batch(detectCmd(m.cfg), tick()) }
+func (m model) Init() tea.Cmd {
+	if m.screen == screenProvider {
+		return tick()
+	}
+	return tea.Batch(m.checkSession(), tick())
+}
 
 func tick() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })

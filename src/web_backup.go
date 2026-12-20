@@ -28,12 +28,18 @@ git -C "$GIT" init -q
 git -C "$GIT" config pack.threads 1
 git -C "$GIT" config pack.windowMemory 32m
 git -C "$GIT" remote add origin "$REMOTE"
-HAVE_BACKUP=0
-if git -C "$GIT" ls-remote --exit-code origin refs/heads/backup >/dev/null 2>&1; then
+EXPECTED_BACKUP=''
+if git -C "$GIT" ls-remote --exit-code origin refs/heads/backup >/dev/null; then
   git -C "$GIT" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin refs/heads/backup:refs/remotes/origin/backup
   git -C "$GIT" config remote.origin.promisor true
   git -C "$GIT" config remote.origin.partialclonefilter blob:none
-  HAVE_BACKUP=1
+  EXPECTED_BACKUP="$(git -C "$GIT" rev-parse --verify refs/remotes/origin/backup)"
+else
+  status=$?
+  if [ "$status" -ne 2 ]; then
+    echo 'Cannot check the backup branch; refusing to overwrite remote backups.' >&2
+    exit "$status"
+  fi
 fi
 
 cd "$GIT"
@@ -66,6 +72,7 @@ FILES_INDEX="$TMP/files.index"
 GIT_INDEX_FILE="$FILES_INDEX" git read-tree --empty
 LARGE_MANIFEST="$TMP/large-files.tsv"
 : >"$LARGE_MANIFEST"
+find "$DATA" -type f -print0 >"$TMP/files.list"
 while IFS= read -r -d '' FILE; do
   REL="${FILE#"$DATA"/}"
   [ -n "$REL" ] || continue
@@ -87,7 +94,7 @@ while IFS= read -r -d '' FILE; do
     done
     printf '%s\t%s\t%s\n' "$(printf '%s' "$REL" | base64 -w0)" "$ID" "$PERM" >>"$LARGE_MANIFEST"
   fi
-done < <(find "$DATA" -type f -print0)
+done <"$TMP/files.list"
 if [ -s "$LARGE_MANIFEST" ]; then
   SHA="$(git hash-object -w "$LARGE_MANIFEST")"
   GIT_INDEX_FILE="$FILES_INDEX" git update-index --add --cacheinfo 100644 "$SHA" '.web-backup-large/manifest.tsv'
@@ -129,15 +136,16 @@ category_tree() {
   local CATEGORY="$1" NAME="$2" KEEP="$3"
   local LIST="$TMP/$CATEGORY.list"
   : >"$LIST"
-  if [ "$HAVE_BACKUP" -eq 1 ]; then
+  if [ -n "$EXPECTED_BACKUP" ]; then
     local OLD_TREE
     OLD_TREE="$(git ls-tree refs/remotes/origin/backup "$CATEGORY" | awk '$2 == "tree" { print $3; exit }')"
     if [ -n "$OLD_TREE" ]; then
+      git ls-tree "$OLD_TREE" >"$TMP/$CATEGORY.old"
       while read -r MODE TYPE SHA ENTRY; do
         [ "$TYPE" = tree ] || continue
         [ "$ENTRY" = "$NAME" ] && continue
         printf '%s\t%s\n' "$ENTRY" "$SHA" >>"$LIST"
-      done < <(git ls-tree "$OLD_TREE")
+      done <"$TMP/$CATEGORY.old"
     fi
   fi
   printf '%s\t%s\n' "$NAME" "$SNAPSHOT_TREE" >>"$LIST"
@@ -193,7 +201,7 @@ TREE="$(git mktree <"$ROOT_ENTRIES")"
 git config user.name 'Cloud Backup'
 git config user.email 'backup@localhost'
 COMMIT="$(printf 'Server backup %s\n' "$DAY" | git commit-tree "$TREE")"
-git push -q --force origin "$COMMIT:refs/heads/backup"
+git push -q --force-with-lease="refs/heads/backup:$EXPECTED_BACKUP" origin "$COMMIT:refs/heads/backup"
 date -u +%FT%TZ >"$STATE/last-backup-success"
 printf 'Backed up PostgreSQL and %s.\n' "$DATA"
 `

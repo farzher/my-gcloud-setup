@@ -4,14 +4,16 @@ import "time"
 
 const systemManagedHashFile = "/var/lib/cloud-charm/system-hash"
 
-const systemScript = `#!/bin/bash
+func systemScript(cfg config) string {
+	mem := cfg.provider.memory()
+	return `#!/bin/bash
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
 PACKAGES=(
   ca-certificates curl git openssh-client xz-utils logrotate util-linux procps
-  wget postgresql nginx certbot python3-certbot-nginx
+  wget postgresql nginx certbot python3-certbot-nginx ` + mem.swapPackage + `
 )
 MISSING=()
 for package in "${PACKAGES[@]}"; do
@@ -22,28 +24,7 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
   apt-get install -y --no-install-recommends "${MISSING[@]}"
 fi
 
-SWAP_BYTES=1073741824
-if [ -f /swapfile ] && [ "$(stat -c %s /swapfile 2>/dev/null || echo 0)" != "$SWAP_BYTES" ]; then
-  if swapon --show=NAME --noheadings | grep -qx /swapfile; then
-    swapoff /swapfile
-  fi
-  rm -f /swapfile
-fi
-if [ ! -f /swapfile ]; then
-  fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
-fi
-chmod 600 /swapfile
-if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
-  mkswap /swapfile >/dev/null
-  swapon /swapfile
-fi
-grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-cat >/etc/sysctl.d/90-cloud-low-memory.conf <<'SYSCTL'
-vm.swappiness=10
-vm.vfs_cache_pressure=100
-SYSCTL
-sysctl -p /etc/sysctl.d/90-cloud-low-memory.conf >/dev/null
-
+` + mem.swapSetup + `
 install -d /etc/systemd/journald.conf.d
 cat >/etc/systemd/journald.conf.d/90-cloud-small.conf <<'JOURNAL'
 [Journal]
@@ -90,11 +71,11 @@ for d in /etc/postgresql/*/main; do
   [ -d "$d" ] || continue
   mkdir -p "$d/conf.d"
   cat >"$d/conf.d/90-cloud-low-memory.conf" <<'PG'
-shared_buffers = 64MB
+shared_buffers = ` + mem.postgresBuffers + `
 work_mem = 2MB
 maintenance_work_mem = 32MB
 max_connections = 20
-effective_cache_size = 256MB
+effective_cache_size = ` + mem.postgresCache + `
 PG
 done
 systemctl enable --now postgresql nginx >/dev/null
@@ -109,13 +90,18 @@ if [ "$DB_EXISTS" != 1 ]; then
   su - postgres -c "createdb -O root web"
 fi
 
-# Debian 13's Node is too old for Pi. Share the prebuilt LTS runtime with web.
+# Pi and the website share the native Node LTS runtime.
 (
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"
   dist=https://nodejs.org/dist/latest-v24.x
-  curl -fsSL "$dist/SHASUMS256.txt" | grep ' node-v[0-9.]*-linux-x64\.tar\.xz$' >checksum
+  case "$(dpkg --print-architecture)" in
+    amd64) arch=x64 ;;
+    arm64) arch=arm64 ;;
+    *) echo 'Unsupported architecture for Node.js' >&2; exit 1 ;;
+  esac
+  curl -fsSL "$dist/SHASUMS256.txt" | grep " node-v[0-9.]*-linux-$arch[.]tar[.]xz$" >checksum
   archive=$(awk '{print $2}' checksum)
   curl -fsSLO "$dist/$archive"
   sha256sum -c checksum
@@ -125,14 +111,19 @@ fi
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 `
+}
 
-func systemManagedHash() string {
-	return contentHash(systemScript)
+func systemManagedHash(cfg config) string {
+	return contentHash(systemScript(cfg))
 }
 
 func setupSystem(cfg config) (commandResult, error) {
-	script := systemScript +
+	var guest string
+	if _, ok := cfg.provider.(oracleProvider); ok {
+		guest = oracleGuestSetup
+	}
+	script := guest + systemScript(cfg) +
 		"install -d -m 0755 /var/lib/cloud-charm\n" +
-		"printf '%s\\n' " + shellQuote(systemManagedHash()) + " >" + shellQuote(systemManagedHashFile) + "\n"
+		"printf '%s\\n' " + shellQuote(systemManagedHash(cfg)) + " >" + shellQuote(systemManagedHashFile) + "\n"
 	return runRemoteScript(cfg, 15*time.Minute, script)
 }

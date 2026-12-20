@@ -34,7 +34,7 @@ if errorlevel 1 (
     )
 )
 
-go run .
+go run ./src
 if errorlevel 1 (
     echo.
     echo Run failed.

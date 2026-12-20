@@ -3,7 +3,7 @@ package main
 import "time"
 
 const (
-	chatGPTModel  = "gpt-5.6-sol"
+	chatGPTModel  = "gpt-6.3-astra"
 	chatGPTEffort = "medium"
 )
 
@@ -35,21 +35,10 @@ pi --version
 PI
 `
 
-const piReady = `command -v pi >/dev/null && sudo -Hu "$SUDO_USER" sh -c 'test -s "$HOME/.pi/agent/settings.json"'`
-const chatGPTCheck = `pi auth check --provider openai-codex`
-const chatGPTReady = `sudo -Hu "$SUDO_USER" ` + chatGPTCheck + ` >/dev/null 2>&1`
+const piReady = `command -v pi >/dev/null && sudo -Hu "$SUDO_USER" node -e 'process.exit(require(process.env.HOME + "/.pi/agent/settings.json").defaultModel === "` + chatGPTModel + `" ? 0 : 1)' 2>/dev/null`
 
 func installPi(cfg config) (commandResult, error) {
 	return runRemoteScript(cfg, 10*time.Minute, piInstallScript)
-}
-
-func ensureChatGPT(cfg config) (commandResult, error) {
-	r, err := runTimeout(45*time.Second, "gcloud", "compute", "ssh", vmName,
-		"--project="+cfg.Project, "--zone="+cfg.zone(), "--command="+chatGPTCheck, "--quiet")
-	if r.Stdout == "not_ready" {
-		return r, errChatGPTAuthRequired
-	}
-	return r, err
 }
 
 func buildPiProjectContext(cfg config, domain string) string {
@@ -61,7 +50,7 @@ Be direct, fast, practical, and concise. Prefer the smallest straightforward imp
 - App repository: /website/app (` + cfg.Repo + `)
 - Persistent files: /website/data via DATA_DIR
 - Structured state: PostgreSQL database web
-- Runtime: Node.js + systemd + Nginx on a 1 GB VM
+- Runtime: Nginx proxies to Node.js. systemd runs node server.js directly from /website/app.
 - Site-specific Nginx rules: /website/app/ops/nginx.conf
 - Ship changes: /usr/local/bin/ship-web
 - Deploy current checkout: /usr/local/bin/deploy-web

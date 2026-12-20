@@ -18,10 +18,16 @@ if [ "$NO_RESTART" -eq 1 ] && systemctl is-active --quiet web; then
   echo '--no-restart is only valid while the web service is stopped.' >&2
   exit 1
 fi
-if ! git ls-remote --exit-code "$REMOTE" refs/heads/backup >/dev/null 2>&1; then
-  echo 'No backup branch exists yet; starting with fresh server state.'
-  exit 0
-fi
+# Only exit 2 means the remote was reached but the branch does not exist.
+git ls-remote --exit-code "$REMOTE" refs/heads/backup >/dev/null || {
+  status=$?
+  if [ "$status" -eq 2 ] && [ "$NO_RESTART" -eq 1 ] && [ "$TARGET" = latest ] && [ ! -e "$STATE/initialized" ]; then
+    echo 'No backup branch exists yet; starting with fresh server state.'
+    exit 0
+  fi
+  echo 'Cannot verify the requested backup branch; refusing to initialize or replace server state.' >&2
+  exit "$status"
+}
 TMP="$(mktemp -d /var/tmp/web-restore.XXXXXX)"
 DATA_NEW="$STATE/.data-restore.$$"
 DATA_OLD="$STATE/.data-before-restore.$$"
@@ -63,14 +69,15 @@ stream_database() {
     for PART in "${DB_PARTS[@]}"; do git cat-file blob "HEAD:$DB_PREFIX/$PART"; done
   fi
 }
-stream_database | pg_restore -l >/dev/null
-
+# Validate with the full restore into the staging database. A separate
+# pg_restore -l would close the pipe after the TOC and break large streams.
 sudo -u postgres dropdb --if-exists web_restore
 sudo -u postgres createdb -O root web_restore
 stream_database | sudo -u postgres pg_restore --exit-on-error -d web_restore
 
 install -d -m 0750 "$DATA_NEW"
 FILES_TREE="$(git rev-parse "HEAD:$FILES_PREFIX")"
+git ls-tree -r -z "$FILES_TREE" >"$TMP/files.list"
 while IFS= read -r -d '' ENTRY; do
   META="${ENTRY%%$'\t'*}"
   REL="${ENTRY#*$'\t'}"
@@ -83,7 +90,7 @@ while IFS= read -r -d '' ENTRY; do
   mkdir -p "$(dirname "$DEST")"
   git cat-file blob "$SHA" >"$DEST"
   if [ "$MODE" = 100755 ]; then chmod 755 "$DEST"; else chmod 644 "$DEST"; fi
-done < <(git ls-tree -r -z "$FILES_TREE")
+done <"$TMP/files.list"
 
 MANIFEST_PATH="$FILES_PREFIX/.web-backup-large/manifest.tsv"
 if git cat-file -e "HEAD:$MANIFEST_PATH" 2>/dev/null; then
@@ -97,10 +104,12 @@ if git cat-file -e "HEAD:$MANIFEST_PATH" 2>/dev/null; then
     DEST="$DATA_NEW/$REL"
     mkdir -p "$(dirname "$DEST")"
     : >"$DEST"
+    git ls-tree "$PART_TREE" | sort -k4 >"$TMP/parts.list"
+    [ -s "$TMP/parts.list" ] || { echo 'Missing file parts.' >&2; exit 1; }
     while read -r MODE TYPE SHA PART; do
       [ "$TYPE" = blob ] || continue
       git cat-file blob "$SHA" >>"$DEST"
-    done < <(git ls-tree "$PART_TREE" | sort -k4)
+    done <"$TMP/parts.list"
     chmod "$PERM" "$DEST"
   done <"$MANIFEST"
 fi

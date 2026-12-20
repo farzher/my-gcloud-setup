@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"time"
 )
@@ -12,14 +11,10 @@ func ensureDNS(cfg config) (commandResult, error) {
 	if domain == "" {
 		return commandResult{}, nil
 	}
-	if cfg.Project == "" {
-		return commandResult{}, errors.New("project is not set")
-	}
-	ipResult, err := runTimeout(30*time.Second, "gcloud", "compute", "addresses", "describe", addressName, "--project="+cfg.Project, "--region="+cfg.region(), "--format=value(address)")
+	ip, ipResult, err := cfg.provider.publicIP(cfg)
 	if err != nil {
 		return ipResult, err
 	}
-	ip := firstLine(ipResult.Stdout)
 	if ip == "" {
 		return ipResult, errors.New("static IP is missing")
 	}
@@ -56,7 +51,7 @@ systemctl enable --now certbot.timer >/dev/null 2>&1 || true
 
 func verifyServer(cfg config) (commandResult, error) {
 	domain := cfg.domainFor(cfg.Account)
-	systemHash := systemManagedHash()
+	systemHash := systemManagedHash(cfg)
 	deployHash := contentHash(buildDeployScript())
 	shipHash := contentHash(buildShipScript())
 	statusHash := contentHash(buildStatusScript())
@@ -65,18 +60,19 @@ func verifyServer(cfg config) (commandResult, error) {
 	contextHash := contentHash(buildPiProjectContext(cfg, domain))
 	webHash := webManagedHash(cfg)
 	script := `set -Eeuo pipefail
-export PATH="/root/.local/bin:/usr/local/bin:$PATH"
+export PATH="/usr/local/bin:$PATH"
 trap 'echo "verify failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 . /etc/os-release
-[ "$ID" = debian ] && [ "${VERSION_ID%%.*}" = 13 ]
-swapon --show=NAME --noheadings | grep -x /swapfile >/dev/null
-[ "$(stat -c %s /swapfile)" = 1073741824 ]
+case "$ID:$VERSION_ID:$(dpkg --print-architecture)" in
+  debian:13:amd64|ubuntu:24.04:arm64) ;;
+  *) echo 'Unexpected server OS or architecture' >&2; exit 1 ;;
+esac
+` + cfg.provider.memory().swapReady + `
 [ "$(cat ` + shellQuote(systemManagedHashFile) + `)" = "` + systemHash + `" ]
 command -v node >/dev/null
 command -v psql >/dev/null
 command -v nginx >/dev/null
 ` + piReady + `
-` + chatGPTReady + `
 [ -d /website/app/.git ]
 [ "$(cat ` + shellQuote(webManagedHashFile) + `)" = "` + webHash + `" ]
 [ "$(git -C /website/app remote get-url origin)" = ` + shellQuote("git@github.com:"+cfg.Repo+".git") + ` ]
@@ -127,38 +123,4 @@ nginx -T 2>/dev/null | grep -F ` + shellQuote("ssl_certificate "+cert) + ` >/dev
 	script += `printf 'ready\n'
 `
 	return runRemoteScript(cfg, 90*time.Second, script)
-}
-
-func runRemoteScript(cfg config, timeout time.Duration, script string) (commandResult, error) {
-	f, err := os.CreateTemp("", "cloud-script-*.sh")
-	if err != nil {
-		return commandResult{}, err
-	}
-	local := f.Name()
-	defer os.Remove(local)
-	if _, err = f.WriteString(script); err != nil {
-		_ = f.Close()
-		return commandResult{}, err
-	}
-	if err = f.Close(); err != nil {
-		return commandResult{}, err
-	}
-
-	remote := "/tmp/cloud-script-" + randomHex(10) + ".sh"
-	copied, err := runTimeout(2*time.Minute, "gcloud", "compute", "scp", local, vmName+":"+remote,
-		"--project="+cfg.Project, "--zone="+cfg.zone(), "--quiet")
-	if err != nil {
-		return copied, err
-	}
-
-	command := "trap " + shellQuote("rm -f "+remote) + " EXIT; sudo -n bash " + shellQuote(remote)
-	executed, err := runTimeout(timeout, "gcloud", "compute", "ssh", vmName,
-		"--project="+cfg.Project, "--zone="+cfg.zone(), "--command="+command, "--quiet")
-	return mergeResult(copied, executed), err
-}
-
-func runRemoteBash(cfg config, timeout time.Duration, script string) (commandResult, error) {
-	cmd := "sudo -n bash -c " + shellQuote(script)
-	return runTimeout(timeout, "gcloud", "compute", "ssh", vmName,
-		"--project="+cfg.Project, "--zone="+cfg.zone(), "--command="+cmd, "--quiet")
 }

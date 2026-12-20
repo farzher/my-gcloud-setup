@@ -25,15 +25,6 @@ func main() {
 				os.Exit(1)
 			}
 			return
-		case "__chatgpt-auth":
-			if len(os.Args) < 4 {
-				os.Exit(2)
-			}
-			if err := runChatGPTAuth(os.Args[2], os.Args[3]); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			return
 		}
 	}
 

@@ -2,8 +2,9 @@ package main
 
 import (
 	tea "charm.land/bubbletea/v2"
-	"errors"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -127,6 +128,60 @@ func (m model) updateSiteInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+type portDoneMsg struct {
+	closing  bool
+	protocol string
+	port     int
+	err      error
+}
+
+type portPrompt struct {
+	closing bool
+	choice  int
+	value   string
+	cursor  int
+	invalid bool
+}
+
+func (m model) updatePortInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	p := m.portPrompt
+	switch key.String() {
+	case "space", " ":
+		p.closing = !p.closing
+	case "tab", "down":
+		p.choice = (p.choice + 1) % len(portChoices)
+	case "shift+tab", "up":
+		p.choice = (p.choice + len(portChoices) - 1) % len(portChoices)
+	case "esc":
+		m.portPrompt = nil
+	case "enter":
+		n, err := strconv.ParseUint(p.value, 10, 16)
+		if err != nil || n == 0 {
+			p.invalid = true
+			return m, nil
+		}
+		m.portPrompt = nil
+		provider, ok := m.cfg.provider.(oracleProvider)
+		if !ok {
+			return m, nil
+		}
+		choice := portChoices[p.choice]
+		action := "Opening "
+		if p.closing {
+			action = "Closing "
+		}
+		m.busy, m.statusText = true, action+choice.label+" port "+p.value
+		return m, func() tea.Msg {
+			err := provider.setPort(m.cfg, int(n), choice.protocols, p.closing)
+			return portDoneMsg{closing: p.closing, protocol: choice.label, port: int(n), err: err}
+		}
+	default:
+		p.value, p.cursor, _ = editSingleLine(p.value, p.cursor, key, 32)
+		p.invalid = false
+	}
+	return m, nil
+}
+
 func (m model) updateDomainInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "enter":
@@ -142,8 +197,7 @@ func (m model) updateDomainInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.editingDomain, m.domainInput, m.domainError = false, "", ""
 		m.domainCursor = 0
-		m.startProvisionAt(11)
-		return m, runStepCmd(11, m.cfg, m.billingID)
+		return m.startFrom(stepWeb)
 	case "esc":
 		m.editingDomain, m.domainInput, m.domainError = false, "", ""
 		m.domainCursor = 0
@@ -164,6 +218,9 @@ func (m model) updateAccount(k string) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
+	}
+	if m.providerChoice == chooseOracle {
+		return m.updateOracleAccount(k)
 	}
 	count := len(m.state.Accounts) + 2
 	if count < 2 {
@@ -216,11 +273,70 @@ func (m model) updateAccount(k string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) moveMenu(k string) {
+	if k == "up" || k == "k" {
+		m.menuPos = max(0, m.menuPos-1)
+	} else if m.menuPos+1 < len(m.menu) {
+		m.menuPos++
+	}
+}
+
 func (m model) updateServer(k string) (tea.Model, tea.Cmd) {
+	// Do not launch an action against the previous target while its identity
+	// or status is being refreshed (notably just after a rebuild).
 	if m.busy {
 		return m, nil
 	}
+	if m.refreshing {
+		switch k {
+		case "q":
+			return m, tea.Quit
+		case "up", "k", "down", "j":
+			if m.cloudLoaded && m.state.VMExists {
+				m.moveMenu(k)
+			}
+		}
+		return m, nil
+	}
+	if !m.retryAt.IsZero() {
+		switch k {
+		case "esc":
+			m.retryAt = time.Time{}
+			m.steps = nil
+			m.lastErr = nil
+			m.refreshing = true
+			return m, fullDetectCmd(m.cfg, m.state.Account, nil)
+		case "r", "enter":
+			m.retryAt = time.Time{}
+		case "q":
+			return m, tea.Quit
+		default:
+			return m, nil
+		}
+	}
 	if (!m.state.VMExists && len(m.steps) == 0) || m.cfg.disabledFor(m.state.Account) {
+		if p, ok := m.cfg.provider.(oracleProvider); ok && !m.state.VMExists {
+			switch k {
+			case "r":
+				if m.capacity == nil || m.capacity.table != "" {
+					cmd := m.checkCapacity(p.oracleClient)
+					return m, cmd
+				}
+				return m, nil
+			case "up", "down":
+				p.enhanced = k == "down"
+				m.cfg.provider = p
+				return m, nil
+			case "enter":
+				if p.enhanced {
+					return m, nil
+				}
+			case "y":
+				if p.enhanced {
+					k = "enter"
+				}
+			}
+		}
 		switch k {
 		case "enter":
 			if m.vmScanAccount != m.state.Account {
@@ -235,44 +351,25 @@ func (m model) updateServer(k string) (tea.Model, tea.Cmd) {
 				return m.showError(screenServer, err, err.Error())
 			}
 			m.startProvisionAt(0)
-			return m, runStepCmd(0, m.cfg, m.billingID)
+			return m, m.runCurrentStep()
 		case "q":
 			return m, tea.Quit
 		}
 		return m, nil
-	}
-	if m.state.VMExists && len(m.steps) == 0 && strings.EqualFold(m.state.Instance.Status, "RUNNING") && m.servicesLoaded {
-		if idx := firstMissingStep(m.state, m.cfg); idx >= 0 {
-			switch k {
-			case "enter":
-				m.startProvisionAt(idx)
-				return m, runStepCmd(idx, m.cfg, m.billingID)
-			case "r":
-				m.refreshing = true
-				m.statusText = "Refreshing"
-				return m, fullDetectCmd(m.cfg, m.state.Account, m.state.Accounts)
-			case "q":
-				return m, tea.Quit
-			}
-			return m, nil
-		}
 	}
 	if len(m.steps) > 0 && m.stepIndex < len(m.steps) && m.steps[m.stepIndex].State == 3 {
 		switch k {
 		case "r", "enter":
 			m.steps[m.stepIndex].State = 1
 			m.busy = true
-			return m, runStepCmd(m.stepIndex, m.cfg, m.billingID)
+			return m, m.runCurrentStep()
 		case "s":
-			if m.cfg.domainFor(m.state.Account) != "" && (errors.Is(m.lastErr, errDNSRequired) || m.stepIndex == 12 || m.stepIndex == 13) {
+			if name := m.steps[m.stepIndex].Name; name == stepDNS || name == stepHTTPS {
 				m.cfg.setHTTPSDeferred(m.state.Account, true)
 				if err := saveConfig(m.cfg); err != nil {
 					return m.showError(screenServer, err, err.Error())
 				}
-				m.startProvisionAt(14)
-				m.steps[12].Detail = "HTTP for now"
-				m.steps[13].Detail = "deferred"
-				return m, runStepCmd(14, m.cfg, m.billingID)
+				return m.skipHTTPS("HTTP for now")
 			}
 		case "d":
 			m.returnScreen = screenServer
@@ -284,14 +381,8 @@ func (m model) updateServer(k string) (tea.Model, tea.Cmd) {
 	}
 
 	switch k {
-	case "up", "k":
-		if m.menuPos > 0 {
-			m.menuPos--
-		}
-	case "down", "j":
-		if m.menuPos < len(m.menu)-1 {
-			m.menuPos++
-		}
+	case "up", "k", "down", "j":
+		m.moveMenu(k)
 	case "r":
 		if !m.refreshing {
 			m.refreshing = true
@@ -308,7 +399,7 @@ func (m model) updateServer(k string) (tea.Model, tea.Cmd) {
 
 func (m model) updateConfirm(k string) (tea.Model, tea.Cmd) {
 	max := 1
-	if m.confirm == confirmDestroy {
+	if m.confirm == confirmDestroy && m.providerChoice == chooseGoogle {
 		max = 2
 	}
 	switch k {
@@ -329,32 +420,34 @@ func (m model) updateConfirm(k string) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) route() tea.Cmd {
-	if !m.state.Gcloud {
-		m.screen = screenNeedGcloud
-		return nil
-	}
-	if m.state.Account == "" {
-		m.screen = screenAccount
-		m.accountPos = 0
-		return nil
-	}
-	if len(m.state.Billing) == 0 {
-		m.screen = screenBilling
-		return nil
-	}
-	if len(m.state.Billing) == 1 {
-		m.billingID = m.state.Billing[0].id()
-		if m.cfg.billingFor(m.state.Account) != m.billingID {
-			m.cfg.setBilling(m.state.Account, m.billingID)
-			if err := saveConfig(m.cfg); err != nil {
-				m.lastErr, m.lastOutput, m.returnScreen = err, err.Error(), screenServer
-				m.screen = screenDetails
-				return nil
-			}
+	if m.providerChoice == chooseGoogle {
+		if !m.state.Gcloud {
+			m.screen = screenNeedGcloud
+			return nil
 		}
-	} else if m.billingID == "" {
-		m.screen = screenBillingPick
-		return nil
+		if m.state.Account == "" {
+			m.screen = screenAccount
+			m.accountPos = 0
+			return nil
+		}
+		if len(m.state.Billing) == 0 {
+			m.screen = screenBilling
+			return nil
+		}
+		if len(m.state.Billing) == 1 {
+			m.billingID = m.state.Billing[0].id()
+			if m.cfg.billingFor(m.state.Account) != m.billingID {
+				m.cfg.setBilling(m.state.Account, m.billingID)
+				if err := saveConfig(m.cfg); err != nil {
+					m.lastErr, m.lastOutput, m.returnScreen = err, err.Error(), screenServer
+					m.screen = screenDetails
+					return nil
+				}
+			}
+		} else if m.billingID == "" {
+			m.screen = screenBillingPick
+			return nil
+		}
 	}
 	m.screen = screenServer
 	if strings.TrimSpace(m.cfg.nameFor(m.state.Account)) == "" {
@@ -363,56 +456,30 @@ func (m *model) route() tea.Cmd {
 		m.siteCursor = 0
 		return nil
 	}
-	if m.cfg.regionFor(m.state.Account) == "" {
+	if m.providerChoice == chooseGoogle && m.cfg.regionFor(m.state.Account) == "" {
 		m.screen = screenLocation
 		m.locationPos = 0
-		return nil
-	}
-	if m.cfg.disabledFor(m.state.Account) {
-		m.steps = nil
-		return nil
-	}
-	if !m.state.VMExists {
-		m.steps = nil
-		return nil
-	}
-	if !strings.EqualFold(m.state.Instance.Status, "RUNNING") {
-		m.steps = nil
-		return nil
-	}
-	if m.servicesLoaded && firstMissingStep(m.state, m.cfg) >= 0 {
-		m.steps = nil
 		return nil
 	}
 	m.steps = nil
 	return nil
 }
 
-func firstMissingStep(s cloudState, cfg config) int {
-	domainOptional := cfg.domainFor(s.Account) == "" || cfg.httpsDeferredFor(s.Account)
-	checks := []bool{
-		s.ProjectOK,
-		true,
-		true,
-		true,
-		s.StaticIP != "" && (!s.VMExists || s.Instance.ip() == s.StaticIP),
-		s.VMExists,
-		s.SSHReady,
-		s.SystemReady,
-		s.PiReady,
-		s.ChatGPTReady,
-		s.GitHubReady,
-		s.WebInstalled,
-		domainOptional || s.DNSReady,
-		domainOptional || s.HTTPSReady,
-		s.VerifyReady,
-	}
-	for i, ok := range checks {
-		if !ok {
-			return i
-		}
-	}
-	return -1
+func (m model) startFrom(name stepName) (tea.Model, tea.Cmd) {
+	m.startProvisionAt(setupPlan(m.state, m.cfg).index(name))
+	return m, m.runCurrentStep()
+}
+
+func (m model) skipHTTPS(reason string) (tea.Model, tea.Cmd) {
+	m.lastErr = nil
+	dns := &m.steps[m.steps.index(stepDNS)]
+	https := &m.steps[m.steps.index(stepHTTPS)]
+	dns.State, dns.Detail = 2, reason
+	https.State, https.Detail = 2, "deferred"
+	m.stepIndex = m.steps.index(stepVerify)
+	m.steps[m.stepIndex].State = 1
+	m.busy = true
+	return m, m.runCurrentStep()
 }
 
 func (m *model) startProvisionAt(index int) {
@@ -420,7 +487,7 @@ func (m *model) startProvisionAt(index int) {
 	m.busy = true
 	m.autoRoute = false
 	m.lastErr, m.lastOutput, m.lastCommand = nil, "", ""
-	m.steps = makeSteps(m.cfg.domainFor(m.state.Account) != "")
+	m.steps = setupPlan(m.state, m.cfg)
 	if index < 0 {
 		index = 0
 	}
@@ -432,17 +499,4 @@ func (m *model) startProvisionAt(index int) {
 	}
 	m.stepIndex = index
 	m.steps[index].State = 1
-}
-
-func makeSteps(hasDomain bool) []provisionStep {
-	steps := []provisionStep{
-		{Name: "Project"}, {Name: "Billing"}, {Name: "Compute"}, {Name: "Network"},
-		{Name: "Static IP"}, {Name: "VM"}, {Name: "SSH"}, {Name: "System"},
-		{Name: "Pi"}, {Name: "ChatGPT"}, {Name: "GitHub"}, {Name: "Web"},
-		{Name: "DNS"}, {Name: "HTTPS"}, {Name: "Ready"},
-	}
-	if !hasDomain {
-		steps[12].Detail, steps[13].Detail = "skip", "skip"
-	}
-	return steps
 }
