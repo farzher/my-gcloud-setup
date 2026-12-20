@@ -10,12 +10,14 @@ type providerChoice int
 const (
 	chooseGoogle providerChoice = iota
 	chooseOracle
+	chooseIncus
 )
 
 func (m model) renderProvider() string {
 	return m.header() + "\n\n" +
 		m.providerRow("Google Cloud", "e2-micro", chooseGoogle) + "\n" +
-		m.providerRow("Oracle Cloud", "Ampere A1", chooseOracle) +
+		m.providerRow("Oracle Cloud", "Ampere A1", chooseOracle) + "\n" +
+		m.providerRow("Friend servers", "Incus", chooseIncus) +
 		"\n\n" + hintLine("↑↓", "move", "Enter", "select", "Q", "quit")
 }
 
@@ -30,12 +32,14 @@ func (m model) providerRow(name, machine string, provider providerChoice) string
 func (m model) updateProvider(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "up", "k":
-		m.providerChoice = chooseGoogle
-	case "down", "j":
-		m.providerChoice = chooseOracle
-	case "tab":
-		m.providerChoice = 1 - m.providerChoice
+		m.providerChoice = (m.providerChoice + 2) % 3
+	case "down", "j", "tab":
+		m.providerChoice = (m.providerChoice + 1) % 3
 	case "enter":
+		if m.providerChoice == chooseIncus {
+			m.screen = screenFriends
+			return m.friendAction("Refresh")
+		}
 		if m.providerChoice == chooseGoogle {
 			m.cfg.provider = googleProvider{}
 			m.syncMenu()

@@ -25,6 +25,7 @@ type screen int
 
 const (
 	screenProvider screen = iota
+	screenFriends
 	screenLoading
 	screenNeedGcloud
 	screenAccount
@@ -55,6 +56,7 @@ type model struct {
 	cfg            config
 	state          cloudState
 	providerChoice providerChoice
+	friends        friendMenu
 	oracle         oracleSession
 	regionPicker   *oracleRegionPicker
 	capacity       *capacityPreview
@@ -178,6 +180,10 @@ func initialModel(cfg config) model {
 }
 
 func resumedModel(m model) model {
+	if m.screen == screenFriends {
+		m.external = externalNone
+		return m
+	}
 	m.screen = screenServer
 	m.external = externalNone
 	m.busy = false
@@ -193,7 +199,7 @@ func resumedModel(m model) model {
 }
 
 func (m model) Init() tea.Cmd {
-	if m.screen == screenProvider {
+	if m.screen == screenProvider || m.screen == screenFriends {
 		return tick()
 	}
 	return tea.Batch(m.checkSession(), tick())

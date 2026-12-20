@@ -10,11 +10,20 @@ import (
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case friendResult:
+		return m.friendDone(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.page = msg.Width, msg.Height, 0
 		return m, nil
 	case tea.PasteMsg:
 		text := strings.TrimSpace(msg.Content)
+		if m.screen == screenFriends {
+			f := &m.friends
+			if f.editing {
+				f.input, f.cursor, _ = insertSingleLine(f.input, f.cursor, text, 320)
+			}
+			return m, nil
+		}
 		if m.regionPicker != nil {
 			p := m.regionPicker
 			p.query, p.cursor, _ = insertSingleLine(p.query, p.cursor, text, 32)
@@ -421,6 +430,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.page = 0
+	if m.screen == screenFriends {
+		return m.updateFriends(key)
+	}
 	if m.regionPicker != nil {
 		return m.updateOracleRegion(key)
 	}

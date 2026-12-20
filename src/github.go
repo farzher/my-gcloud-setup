@@ -42,7 +42,8 @@ func ensureGitHub(cfg config) (config, commandResult, error) {
 	}
 	gh := ghPath()
 
-	if cfg.Repo == "" {
+	_, friend := cfg.provider.(incusProvider)
+	if cfg.Repo == "" && !friend {
 		if existing := discoverServerRepo(cfg); existing != "" {
 			r, viewErr := runTimeout(20*time.Second, gh, "repo", "view", existing, "--json", "isPrivate", "--jq", ".isPrivate")
 			all = mergeResult(all, r)
@@ -113,6 +114,13 @@ func ensureGitHub(cfg config) (config, commandResult, error) {
 		}
 	}
 
+	if friend {
+		// A writable deploy key must not let guest code run GitHub workflows.
+		r, disableErr := runTimeout(30*time.Second, gh, "api", "--method", "PUT", "repos/"+cfg.Repo+"/actions/permissions", "-F", "enabled=false")
+		if disableErr != nil {
+			return cfg, mergeResult(all, r), disableErr
+		}
+	}
 	pubResult, err := runRemoteBash(cfg, 45*time.Second, `set -e
 mkdir -p /root/.ssh
 chmod 700 /root/.ssh

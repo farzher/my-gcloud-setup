@@ -64,7 +64,7 @@ export PATH="/usr/local/bin:$PATH"
 trap 'echo "verify failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 . /etc/os-release
 case "$ID:$VERSION_ID:$(dpkg --print-architecture)" in
-  debian:13:amd64|ubuntu:24.04:arm64) ;;
+  debian:13:amd64|debian:13:arm64|ubuntu:24.04:arm64) ;;
   *) echo 'Unexpected server OS or architecture' >&2; exit 1 ;;
 esac
 ` + cfg.provider.memory().swapReady + `

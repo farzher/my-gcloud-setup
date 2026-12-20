@@ -208,6 +208,8 @@ func (m model) render() string {
 	switch m.screen {
 	case screenProvider:
 		return m.renderProvider()
+	case screenFriends:
+		return m.renderFriends()
 	case screenLoading:
 		label := m.statusText
 		if label == "" {
@@ -259,6 +261,8 @@ func (m model) header() string {
 	switch m.screen {
 	case screenProvider:
 		section = "Choose a provider"
+	case screenFriends:
+		section = "Friend servers · Incus"
 	case screenAccount:
 		section = "Accounts"
 	case screenBilling, screenBillingPick:

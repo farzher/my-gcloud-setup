@@ -62,6 +62,9 @@ func interactiveSSH(cfg config, command string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p, ok := cfg.provider.(incusProvider); ok {
+		command = p.guest(command)
+	}
 	if command != "" {
 		args = append(args, command)
 	}
