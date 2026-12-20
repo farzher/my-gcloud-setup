@@ -69,7 +69,7 @@ func (m model) renderFriends() string {
 			body += domain + "\n"
 		}
 		if !m.busy && f.list == nil {
-			body += "\nIncus is not set up on this host.\n"
+			body += "\nHost preparation required.\n"
 		}
 	}
 	if m.busy {
@@ -86,7 +86,7 @@ func (m model) renderFriends() string {
 	}
 	if f.confirm != "" {
 		warning := map[string]string{
-			"Prepare host": "Install Incus and network tools on the host.\nCreate a 40 GiB pool, bridge and firewall.\nInstall startup rules on the SSH host.",
+			"Prepare host": "Enable host-wide IPv4/IPv6 bridge filtering\nnow and at boot. On first setup, also install\nIncus, network tools, a 40 GiB pool, bridge\nand firewall rules.",
 			"Create":       "Create a guest, private repo and HTTPS site.",
 			"Rebuild":      "Backup, delete and reinstall this guest.\nBot credentials and non-backed-up files are lost.",
 			"Delete":       "Permanently delete this guest and HTTPS site.\nNo final backup. GitHub repo is retained.",
@@ -267,11 +267,12 @@ func (m model) friendDone(msg friendResult) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		f.problem = msg.action + ": " + msg.err.Error()
-		if errors.Is(msg.err, errGitHubAuthRequired) {
-			f.problem = "Sign in locally with gh auth login, then retry."
-		}
 		if f.selected.Status == "New" {
 			f.selected = incusProvider{}
+			f.problem += "\nPress R to check for a partially created server before retrying."
+		}
+		if errors.Is(msg.err, errGitHubAuthRequired) {
+			f.problem = "Sign in locally with gh auth login, then retry."
 		}
 		return m, nil
 	}

@@ -16,6 +16,10 @@ Before creating a guest, sign in with `gh auth login` as the configured GitHub o
 
 Target: Ubuntu 24.04 with working Nginx, Certbot, HTTP/HTTPS ingress, Btrfs kernel support and space for a 40 GiB pool. Verify the displayed host and back it up before proceeding. **Friend servers → Prepare host** changes the Oracle VM only after you confirm with **Y**. This can install Incus and networking tools from apt. It creates `cloud-friends` storage and `friends0`, installs `/etc/cloud-friends.nft`, `/usr/local/sbin/cloud-friends-firewall` and an Incus service drop-in. Reserve these names for this app. The bridge rules allow DHCP, DNS, return traffic and outgoing public IPv4, not private networks, metadata or direct guest-to-guest traffic. Do not flush the firewall while guests are running.
 
+Incus needs the host’s `br_netfilter` module for the IPv4 and IPv6 anti-spoofing filters on each guest NIC. **Prepare host** loads it and enables both bridge netfilter hooks system-wide, including after reboot, via `/etc/modules-load.d/cloud-friends.conf` and `/etc/sysctl.d/99-cloud-friends.conf`. These settings affect other Linux bridges on the host too.
+
+If creation stopped at **Failed to start device "eth0"** because bridge filtering was unavailable, reopen **Friend servers** and confirm **Prepare host**. On an already prepared host this only repairs bridge filtering. Select the stopped guest and choose **Resume setup**, not **Start**: the guest still needs provisioning. Do not delete or recreate it.
+
 ## Per friend
 
 1. Point a dedicated domain's A record at the host. Prefer a separate domain from sensitive websites; avoid shared parent-domain cookies. This setup uses one IPv4 hostname per guest, not wildcard TLS.

@@ -3,7 +3,23 @@
 set -Eeuo pipefail
 fail() { echo "$*" >&2; exit 1; }
 
+# Incus needs both bridge hooks for the anti-spoofing filters on eth0.
+bridge_ready() {
+  [ "$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null)" = 1 ] &&
+    [ "$(sysctl -n net.bridge.bridge-nf-call-ip6tables 2>/dev/null)" = 1 ]
+}
+
 prepare() {
+  modprobe br_netfilter || fail "Bridge filtering requires br_netfilter for the host kernel $(uname -r). Check the installed Ubuntu kernel modules."
+  echo br_netfilter >/etc/modules-load.d/cloud-friends.conf
+  cat >/etc/sysctl.d/99-cloud-friends.conf <<'SYSCTL'
+net.bridge.bridge-nf-call-iptables = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+SYSCTL
+  sysctl -p /etc/sysctl.d/99-cloud-friends.conf
+  bridge_ready || fail 'Could not enable IPv4 and IPv6 bridge filtering on the host'
+  # Repairing bridge filtering does not require rebuilding the network or firewall.
+  if [ -e /etc/cloud-friends-ready ]; then return; fi
   nginx -t
   command -v certbot >/dev/null || fail 'Configure the host website and Certbot first'
   if ! command -v incus >/dev/null || ! command -v nft >/dev/null || ! command -v btrfs >/dev/null; then
@@ -163,13 +179,16 @@ owned() {
 main() {
   # Listing must not create files or initialize Incus on a new host.
   if [ "$1" = list ]; then
-    if [ -e /etc/cloud-friends-ready ]; then inventory; else echo null; fi
+    if [ -e /etc/cloud-friends-ready ] && bridge_ready; then inventory; else echo null; fi
     return
   fi
   exec 9>/run/cloud-friends.lock
   flock -n 9 || fail 'Another Incus operation is running'
   if [ "$1" = prepare ]; then prepare; return; fi
   [ -e /etc/cloud-friends-ready ] || fail 'Run Prepare host first'
+  case $1 in
+    create|start|reset) bridge_ready || fail 'Bridge filtering is unavailable. Refresh and run Prepare host.';;
+  esac
   vm=friend-$2 id=$3 domain=$4 cpu=$5 ram=$6 disk=$7 email=$8
   site=/etc/nginx/conf.d/$vm.conf
   [[ $2 =~ ^[a-z][a-z0-9-]{0,29}[a-z0-9]$ && $id =~ ^[a-f0-9]{16}$ && $domain =~ ^[a-z0-9.-]+$ ]] || fail 'Invalid guest'
