@@ -53,17 +53,6 @@ func (c oracleClient) inspect() (oracleInventory, error) {
 	}
 	if s.vm.ID != "" {
 		c.enhanced = s.vm.Size.CPUs == 4
-		cpus, memory := c.resources()
-		if s.vm.Shape != oracleShape || s.vm.Size.CPUs != float64(cpus) || s.vm.Size.Memory != float64(memory) || s.vm.Image == "" {
-			return s, fmt.Errorf("expected an A1 VM with 2 OCPUs / 12 GB or 4 OCPUs / 24 GB")
-		}
-		var image oracleImage
-		if err := c.call(&image, "compute", "image", "get", "--image-id", s.vm.Image); err != nil {
-			return s, err
-		}
-		if image.ID != s.vm.Image || !image.eligible() {
-			return s, fmt.Errorf("cannot verify the managed VM's Ubuntu ARM64 platform image")
-		}
 		if err := c.checkBoot(s); err != nil {
 			return s, err
 		}

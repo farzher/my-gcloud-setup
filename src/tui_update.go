@@ -85,9 +85,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cfg.provider = p
 		if m.providerChoice == chooseIncus {
 			m.screen, m.busy, m.statusText = screenLoading, true, "Finding managed Oracle server"
-		} else {
-			m.screen, m.refreshing, m.autoRoute = screenServer, true, true
+			return m, func() tea.Msg {
+				s, err := p.discoverHost()
+				return fullDetectedMsg{account: p.account(), state: s.cloudState(p.oracleClient), err: err}
+			}
 		}
+		m.screen, m.refreshing, m.autoRoute = screenServer, true, true
 		return m, fullDetectCmd(m.cfg, m.cfg.Account, nil)
 	case detectedMsg:
 		if m.providerChoice != chooseGoogle {

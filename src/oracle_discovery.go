@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const oracleShape = "VM.Standard.A1.Flex"
@@ -103,43 +105,8 @@ func (c oracleClient) discover() (oracleInventory, error) {
 		compartments = append(compartments, child.ID)
 	}
 	for _, id := range compartments {
-		var vcns []oracleResource
-		if err := c.call(&vcns, "network", "vcn", "list", "--compartment-id", id); err != nil {
+		if err := c.readCompute(id, &s); err != nil {
 			return s, err
-		}
-		for _, v := range vcns {
-			if v.State == "TERMINATED" {
-				continue
-			}
-			if v.State != "AVAILABLE" || v.Compartment != id || v.ID == "" {
-				return s, fmt.Errorf("OCI network inventory is incomplete or changing; retry later")
-			}
-			s.vcns++
-			if id == c.tenancy {
-				if err := managedOracleResource(&s.vcn, v, networkName, id); err != nil {
-					return s, err
-				}
-			}
-		}
-		var instances []oracleInstance
-		if err := c.call(&instances, "compute", "instance", "list", "--compartment-id", id); err != nil {
-			return s, err
-		}
-		for _, vm := range instances {
-			if vm.State == "TERMINATED" {
-				continue
-			}
-			if vm.ID == "" || vm.Compartment != id || vm.Shape == "" || !slices.Contains(c.domains, vm.Domain) || (vm.State != "RUNNING" && vm.State != "STOPPED") {
-				return s, fmt.Errorf("OCI instance inventory is incomplete or changing; retry later")
-			}
-			if id == c.tenancy && vm.Name == vmName {
-				if err := managedOracleResource(&s.vm.oracleResource, vm.oracleResource, vmName, id); err != nil {
-					return s, err
-				}
-				s.vm = vm
-			} else if vm.Shape == oracleShape {
-				s.otherA1 = true
-			}
 		}
 		for _, kind := range []string{"volume", "boot-volume"} {
 			var volumes []oracleVolume
@@ -161,6 +128,66 @@ func (c oracleClient) discover() (oracleInventory, error) {
 			}
 		}
 	}
+	return c.readEndpoints(s)
+}
+
+// Friend servers connects to an existing root-compartment VM. It allocates
+// no OCI resources, so it needs neither tenancy-wide storage nor quota scans.
+func (c oracleClient) discoverHost() (oracleInventory, error) {
+	var s oracleInventory
+	if err := c.readCompute(c.tenancy, &s); err != nil {
+		return s, err
+	}
+	if s.vm.State != "RUNNING" {
+		return s, nil
+	}
+	return c.readEndpoints(s)
+}
+
+func (c oracleClient) readCompute(id string, s *oracleInventory) error {
+	var vcns []oracleResource
+	var instances []oracleInstance
+	var reads errgroup.Group
+	reads.Go(func() error { return c.call(&vcns, "network", "vcn", "list", "--compartment-id", id) })
+	reads.Go(func() error { return c.call(&instances, "compute", "instance", "list", "--compartment-id", id) })
+	if err := reads.Wait(); err != nil {
+		return err
+	}
+	for _, v := range vcns {
+		if v.State == "TERMINATED" {
+			continue
+		}
+		if v.State != "AVAILABLE" || v.Compartment != id || v.ID == "" {
+			return fmt.Errorf("OCI network inventory is incomplete or changing; retry later")
+		}
+		s.vcns++
+		if id == c.tenancy {
+			if err := managedOracleResource(&s.vcn, v, networkName, id); err != nil {
+				return err
+			}
+		}
+	}
+	for _, vm := range instances {
+		if vm.State == "TERMINATED" {
+			continue
+		}
+		if vm.ID == "" || vm.Compartment != id || vm.Shape == "" || !slices.Contains(c.domains, vm.Domain) || (vm.State != "RUNNING" && vm.State != "STOPPED") {
+			return fmt.Errorf("OCI instance inventory is incomplete or changing; retry later")
+		}
+		if id == c.tenancy && vm.Name == vmName {
+			if err := managedOracleResource(&s.vm.oracleResource, vm.oracleResource, vmName, id); err != nil {
+				return err
+			}
+			s.vm = vm
+		} else if vm.Shape == oracleShape {
+			s.otherA1 = true
+		}
+	}
+	return nil
+}
+
+func (c oracleClient) readEndpoints(s oracleInventory) (oracleInventory, error) {
+	var reads errgroup.Group
 	if s.vcn.ID != "" {
 		for _, part := range []struct {
 			kind, name string
@@ -168,22 +195,39 @@ func (c oracleClient) discover() (oracleInventory, error) {
 		}{
 			{"internet-gateway", oracleGateway, &s.gateway}, {"subnet", subnetName, &s.subnet},
 		} {
-			var items []oracleResource
-			if err := c.call(&items, "network", part.kind, "list", "--compartment-id", c.tenancy, "--vcn-id", s.vcn.ID); err != nil {
-				return s, err
-			}
-			for _, item := range items {
-				if item.State == "TERMINATED" {
-					continue
+			reads.Go(func() error {
+				var items []oracleResource
+				if err := c.call(&items, "network", part.kind, "list", "--compartment-id", c.tenancy, "--vcn-id", s.vcn.ID); err != nil {
+					return err
 				}
-				if item.VCN != s.vcn.ID || item.State != "AVAILABLE" || item.Name != part.name {
-					return s, fmt.Errorf("unexpected %s in managed Oracle network", part.kind)
+				for _, item := range items {
+					if item.State == "TERMINATED" {
+						continue
+					}
+					if item.VCN != s.vcn.ID || item.State != "AVAILABLE" || item.Name != part.name {
+						return fmt.Errorf("unexpected %s in managed Oracle network", part.kind)
+					}
+					if err := managedOracleResource(part.dest, item, part.name, c.tenancy); err != nil {
+						return err
+					}
 				}
-				if err := managedOracleResource(part.dest, item, part.name, c.tenancy); err != nil {
-					return s, err
-				}
-			}
+				return nil
+			})
 		}
+	}
+	var nics []struct {
+		Subnet  string `json:"subnet-id"`
+		Primary bool   `json:"is-primary"`
+		IP      string `json:"public-ip"`
+	}
+	if s.vm.ID != "" {
+		reads.Go(func() error { return c.checkPlatform(s.vm) })
+		reads.Go(func() error {
+			return c.call(&nics, "compute", "instance", "list-vnics", "--compartment-id", c.tenancy, "--instance-id", s.vm.ID)
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return s, err
 	}
 	if s.vcn.ID != "" && (s.vcn.CIDR != oracleCIDR || s.vcn.Routes == "" || s.vcn.Security == "") {
 		return s, fmt.Errorf("unexpected managed VCN configuration; check subnet and default rules in OCI")
@@ -195,14 +239,6 @@ func (c oracleClient) discover() (oracleInventory, error) {
 		return s, fmt.Errorf("cannot verify managed public subnet and gateway; check networking in OCI")
 	}
 	if s.vm.ID != "" {
-		var nics []struct {
-			Subnet  string `json:"subnet-id"`
-			Primary bool   `json:"is-primary"`
-			IP      string `json:"public-ip"`
-		}
-		if err := c.call(&nics, "compute", "instance", "list-vnics", "--compartment-id", c.tenancy, "--instance-id", s.vm.ID); err != nil {
-			return s, err
-		}
 		if len(nics) != 1 || !nics[0].Primary || s.subnet.ID == "" || nics[0].Subnet != s.subnet.ID {
 			return s, fmt.Errorf("cannot verify managed Oracle instance network")
 		}
@@ -213,4 +249,20 @@ func (c oracleClient) discover() (oracleInventory, error) {
 		s.ip = ip.String()
 	}
 	return s, nil
+}
+
+func (c oracleClient) checkPlatform(vm oracleInstance) error {
+	c.enhanced = vm.Size.CPUs == 4
+	cpus, memory := c.resources()
+	if vm.Shape != oracleShape || vm.Size.CPUs != float64(cpus) || vm.Size.Memory != float64(memory) || vm.Image == "" {
+		return fmt.Errorf("expected an A1 VM with 2 OCPUs / 12 GB or 4 OCPUs / 24 GB")
+	}
+	var image oracleImage
+	if err := c.call(&image, "compute", "image", "get", "--image-id", vm.Image); err != nil {
+		return err
+	}
+	if image.ID != vm.Image || !image.eligible() {
+		return fmt.Errorf("cannot verify the managed VM's Ubuntu ARM64 platform image")
+	}
+	return nil
 }
