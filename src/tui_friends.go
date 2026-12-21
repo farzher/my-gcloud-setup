@@ -13,10 +13,11 @@ import (
 func (m model) openFriends(p oracleProvider) (tea.Model, tea.Cmd) {
 	host, err := incusHost(p, m.cfg, m.state)
 	if err != nil {
-		m.busy, m.screen, m.oracle.problem = false, screenAccount, err.Error()
+		m = m.oraclePicker()
+		m.oracle.problem = err.Error()
 		return m, nil
 	}
-	m.friends.host = host
+	m.friends = friendMenu{host: host}
 	m.screen = screenFriends
 	return m.friendAction("Refresh")
 }
@@ -57,7 +58,7 @@ func (f friendMenu) items() []string {
 
 func (m model) renderFriends() string {
 	f := m.friends
-	body := m.header() + "\n\n"
+	body := m.header() + "\n\nHost: " + m.oracleAccount.label() + " · " + m.state.StaticIP + "\n"
 	if g := f.selected; g.ID != "" {
 		body += titleStyle.Render(g.Domain) + " · " + g.Status + "\n" + fmt.Sprintf("%d CPU · %d GiB RAM · %d GiB disk\n", g.CPU, g.RAM, g.Disk)
 		if g.Status != "New" && m.cfg.Repo != "" {
@@ -66,7 +67,6 @@ func (m model) renderFriends() string {
 			body += warnStyle.Render("No linked repo. If setup stopped, choose Resume setup.") + "\n"
 		}
 	} else {
-		body += "Oracle Cloud · " + m.state.StaticIP + "\n"
 		if domain := m.cfg.domainFor(m.state.Account); domain != "" {
 			body += domain + "\n"
 		}
@@ -99,7 +99,7 @@ func (m model) renderFriends() string {
 	for i, item := range f.items() {
 		body += "\n" + m.choiceLine(item, i == f.pos)
 	}
-	return body + "\n\n" + hintLine("Enter", "select", "R", "refresh", "Esc", "back")
+	return body + "\n\n" + hintLine("Enter", "select", "R", "refresh", "A", "accounts", "Esc", "back")
 }
 
 func parseFriend(input string) (incusProvider, error) {
@@ -139,7 +139,7 @@ func (m model) updateFriends(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				f.problem = err.Error()
 				return m, nil
 			}
-			g.sshArgs = f.host.sshArgs
+			g.sshArgs, g.hostAccount = f.host.sshArgs, f.host.hostAccount
 			f.selected, f.editing, f.confirm, f.problem = g, false, "Create", ""
 		default:
 			f.input, f.cursor, _ = editSingleLine(f.input, f.cursor, key, 320)
@@ -170,9 +170,9 @@ func (m model) updateFriends(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			f.pos = 0
 			return m.friendAction("Refresh")
 		}
-		next := initialModel(m.cfg)
-		next.width, next.height, next.providerChoice = m.width, m.height, chooseIncus
-		return next, nil
+		return m.oraclePicker(), nil
+	case "a":
+		return m.oraclePicker(), nil
 	case "q":
 		return m, tea.Quit
 	case "r":
@@ -264,8 +264,9 @@ func (m model) friendDone(msg friendResult) (tea.Model, tea.Cmd) {
 	f.pos = 0
 	if msg.err != nil {
 		if msg.action == "Refresh" {
-			m.screen = screenAccount
-			m.oracle.problem = "Could not list friend servers on " + m.state.StaticIP + ": " + msg.err.Error()
+			ip := m.state.StaticIP
+			m = m.oraclePicker()
+			m.oracle.problem = "Could not list friend servers on " + ip + ": " + msg.err.Error()
 			return m, nil
 		}
 		f.problem = msg.action + ": " + msg.err.Error()

@@ -21,7 +21,13 @@ func (m model) renderServer() string {
 	}
 	if p, ok := m.cfg.provider.(oracleProvider); ok {
 		details := "A1 · " + p.region
-		if m.cloudLoaded {
+		if p.size == a1Any {
+			details = "A1 · Any (2/12 or 1/6) · " + p.region
+		} else if p.size == a1AnyPAYG {
+			details = "A1 · Any PAYG (4/24 → 2/12 → 1/6) · " + p.region
+		} else if p.size == a1Small {
+			details = "A1 · 1 OCPU · 6 GB · " + p.region
+		} else if m.cloudLoaded {
 			cpus, memory := p.resources()
 			details = fmt.Sprintf("A1 · %d OCPUs · %d GB · %s", cpus, memory, p.region)
 		}
@@ -111,16 +117,30 @@ func (m model) renderServer() string {
 			return b.String()
 		}
 		if p, ok := m.cfg.provider.(oracleProvider); ok && !m.state.VMExists {
-			b.WriteString(m.choiceLine("Standard · 2 OCPUs / 12 GB", !p.enhanced) + "\n")
-			b.WriteString(m.choiceLine("Enhanced · 4 OCPUs / 24 GB", p.enhanced) + "\n")
+			b.WriteString(m.choiceLine("Standard · 2 OCPUs / 12 GB", p.size == a1Standard) + "\n")
+			b.WriteString(m.choiceLine("Any · Standard or Small (1 OCPU / 6 GB)", p.size == a1Any) + "\n")
+			b.WriteString(m.choiceLine("Any (PAYG) · Enhanced → Standard → Small", p.size == a1AnyPAYG) + "\n")
+			b.WriteString(m.choiceLine("Enhanced · 4 OCPUs / 24 GB", p.size == a1Enhanced) + "\n")
 			fmt.Fprintf(&b, "\n%d GB disk · Ubuntu 24.04 ARM64\nPublic SSH, HTTP and HTTPS\n\n", oracleDisk)
-			if m.capacity != nil && m.capacity.table != "" {
-				b.WriteString(m.capacity.table + "\n")
+			if c := m.capacity; c != nil && c.table != "" {
+				b.WriteString(c.table + "\n")
+				if c.nextCheck.IsZero() {
+					b.WriteString(spinner(m.frame) + " Refreshing capacity\n")
+				} else {
+					if best, ok := c.bestAvailable(p.size); ok {
+						names := [...]string{a1Standard: "Standard", a1Small: "Small", a1Enhanced: "Enhanced"}
+						b.WriteString(accentStyle.Render(names[best]+" available!") + "\n")
+					}
+					seconds := max(0, int(time.Until(c.nextCheck).Seconds()))
+					fmt.Fprintf(&b, "Auto-check in %d:%02d · %s\n", seconds/60, seconds%60, hintLine("R", "refresh"))
+				}
 			} else {
 				b.WriteString(spinner(m.frame) + " Checking host capacity\n\n")
 			}
-			b.WriteString(hintLine("R", "refresh capacity") + "\n")
-			if p.enhanced {
+			if p.size == a1AnyPAYG {
+				b.WriteString(warnStyle.Render("Only confirm if this PAYG tenancy includes\n3,000 OCPU-hours and 18,000 GB-hours/month.\nShared usage may incur charges."))
+				b.WriteString("\n\n" + hintLine("↑↓", "size", "Y", "confirm allowance & create", "Q", "quit"))
+			} else if p.size == a1Enhanced {
 				b.WriteString(warnStyle.Render(enhancedWarning))
 				b.WriteString("\n\n" + hintLine("↑↓", "size", "Y", "accept risk & create", "Q", "quit"))
 			} else {
@@ -353,7 +373,7 @@ func (m model) renderConfirm() string {
 	case confirmResize:
 		title = "Resize Oracle A1 in place?"
 		options = []string{"Enhanced · 4 OCPUs / 24 GB", "Cancel"}
-		if p, ok := m.cfg.provider.(oracleProvider); ok && p.enhanced {
+		if p, ok := m.cfg.provider.(oracleProvider); ok && p.size != a1Standard {
 			options[0] = "Standard · 2 OCPUs / 12 GB"
 		} else {
 			title += "\n\n" + enhancedWarning

@@ -23,11 +23,15 @@ var friendID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 type incusProvider struct {
 	// Resolved under the Oracle account before switching to guest settings.
 	sshArgs                  []string
+	hostAccount              string
 	Name, ID, Domain, Status string
 	CPU, RAM, Disk           int
 }
 
 func incusHost(p oracleProvider, cfg config, state cloudState) (incusProvider, error) {
+	if cfg.Account != p.account() || state.Account != p.account() {
+		return incusProvider{}, errors.New("Oracle host account mismatch")
+	}
 	if !state.VMExists {
 		return incusProvider{}, errors.New("No managed server found. Set one up in Oracle Cloud first.")
 	}
@@ -41,7 +45,7 @@ func incusHost(p oracleProvider, cfg config, state cloudState) (incusProvider, e
 	if key, err := os.Stat(p.keyPath()); err != nil || !key.Mode().IsRegular() {
 		return incusProvider{}, fmt.Errorf("Restore the managed Oracle SSH key at %s, then retry.", p.keyPath())
 	}
-	return incusProvider{sshArgs: append([]string{"-o", "ForwardAgent=no"}, args...)}, nil
+	return incusProvider{hostAccount: p.account(), sshArgs: append([]string{"-o", "ForwardAgent=no"}, args...)}, nil
 }
 
 func (p incusProvider) hostInput(timeout time.Duration, input io.Reader, command string) (commandResult, error) {
@@ -71,7 +75,7 @@ func (p incusProvider) listFriends() ([]incusProvider, error) {
 	}
 	for i := range guests {
 		g := &guests[i]
-		g.sshArgs = p.sshArgs
+		g.sshArgs, g.hostAccount = p.sshArgs, p.hostAccount
 		if !friendName.MatchString(g.Name) || !friendID.MatchString(g.ID) || !validDomain(g.Domain) {
 			return nil, errors.New("invalid Incus inventory")
 		}
@@ -80,7 +84,7 @@ func (p incusProvider) listFriends() ([]incusProvider, error) {
 }
 
 func (p incusProvider) config(c config) config {
-	c.Account, c.provider = "incus:"+p.ID, p
+	c.Account, c.provider = "incus:"+p.hostAccount+":"+p.ID, p
 	c.Project, c.Repo = "", c.repoFor(c.Account)
 	c.setSite(c.Account, p.Name, p.Domain)
 	// TLS terminates on the host, not in the guest.

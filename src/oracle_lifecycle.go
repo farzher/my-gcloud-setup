@@ -56,9 +56,12 @@ func (p oracleProvider) resize(cfg config) error {
 	}
 
 	target := p.oracleClient
-	target.enhanced = !p.enhanced
+	target.size = a1Standard
+	if p.size == a1Standard {
+		target.size = a1Enhanced
+	}
 	cpus, memory := target.resources()
-	if target.enhanced {
+	if p.size != a1Enhanced {
 		// The existing VM already consumes part of each domain quota.
 		usedCPUs, usedMemory := p.resources()
 		for _, q := range []struct {
@@ -68,12 +71,12 @@ func (p oracleProvider) resize(cfg config) error {
 			{"standard-a1-core-count", usedCPUs, cpus - usedCPUs},
 			{"standard-a1-memory-count", usedMemory, memory - usedMemory},
 		} {
-			ok, err := p.quotaFits("compute", q.limit, vm.Domain, q.used, q.extra)
+			room, err := p.quotaRoom("compute", q.limit, vm.Domain, q.used)
 			if err != nil {
 				return err
 			}
-			if !ok {
-				return fmt.Errorf("insufficient %s quota for Enhanced", q.limit)
+			if room < float64(q.extra) {
+				return fmt.Errorf("insufficient %s quota for resize", q.limit)
 			}
 		}
 	}

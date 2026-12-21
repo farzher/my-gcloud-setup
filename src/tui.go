@@ -53,14 +53,20 @@ type model struct {
 	frame  int
 	page   int // First visible row, one-based; zero follows keyboard focus.
 
-	cfg            config
-	state          cloudState
-	providerChoice providerChoice
-	friends        friendMenu
-	oracle         oracleSession
-	regionPicker   *oracleRegionPicker
-	capacity       *capacityPreview
-	retryAt        time.Time
+	cfg               config
+	state             cloudState
+	providerChoice    providerChoice
+	friends           friendMenu
+	oracle            oracleSession
+	oracleAccount     oracleAccount
+	oracleAccounts    []oracleAccount
+	oracleSetupRegion string
+	oracleShare       *oracleShare
+	oracleLabel       string
+	oracleCursor      int
+	regionPicker      *oracleRegionPicker
+	capacity          *capacityPreview
+	retryAt           time.Time
 
 	billingID       string
 	billingPos      int

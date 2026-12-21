@@ -1,6 +1,6 @@
 # Oracle A1 safety checks
 
-Use the dedicated `cloud-always-free-api` OCI CLI API key profile, never DEFAULT. Bind the session to one tenancy and its single ready commercial home region. An OCI login, available capacity, or a zero bill is **not** proof of free eligibility.
+Select a dedicated `cloud-always-free-api` or `cloud-always-free-api-<label>` OCI CLI API key profile, never DEFAULT. Verify its tenancy against OCI before discovery. Bind the session to one tenancy and its single ready commercial home region. An OCI login, available capacity, or a zero bill is **not** proof of free eligibility.
 
 ## Opening and closing ports
 
@@ -21,7 +21,7 @@ Opening allows all IPv4 sources on the managed subnet's default security list an
 
 ## A1 host capacity
 
-The [OCI capacity report](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/compute/compute-capacity-report/create.html) is a snapshot, not a reservation. The Create screen queries both configurations per home-region availability domain. Unknown means OCI did not supply a usable report. At launch, check fresh reports only for the confirmed size and quota-eligible domains. Skip unsupported or full domains. If capacity disappears between report and launch, try the next domain only on an explicit out-of-host-capacity rejection. Never change region or size automatically.
+The [OCI capacity report](https://docs.oracle.com/en-us/iaas/tools/oci-cli/latest/oci_cli_docs/cmdref/compute/compute-capacity-report/create.html) is a snapshot, not a reservation. The Create screen queries Small (1 OCPU / 6 GB), Standard and Enhanced per home-region availability domain. While Create is open, refresh three minutes after each completed check or on R. Highlight available capacity and ring the terminal bell when the selected size first shows availability. This does not authorize launch. Unknown means OCI did not supply a usable report. At launch, check fresh reports only for confirmed sizes and their quota-eligible domains. **Any** authorizes Standard first across all eligible domains, then Small, never Enhanced. **Any (PAYG)** adds Enhanced before Standard only when the user confirms with Y that this tenancy includes 3,000 A1 OCPU-hours and 18,000 GB-hours per month. This confirmation applies to one creation and its retries, not other accounts or future creations. The app cannot verify billing terms from quota. Check all selected sizes against the same quota snapshot on each attempt. A Small VM can later be resized to Standard from the server menu. Skip unsupported or full domains. If capacity disappears between report and launch, try the next domain only on an explicit out-of-host-capacity rejection. Never change region or launch a size outside the confirmed selection.
 
 When all supported domains are full, retry the VM step every three minutes while the app is open, rechecking inventory and quotas each time. Press R to retry immediately or Esc during the countdown to cancel. Other errors, including expired sessions, missing report permissions, and ambiguous launch failures, stop automatic retries.
 

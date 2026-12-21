@@ -7,19 +7,18 @@ import (
 )
 
 type config struct {
-	provider          cloudProvider
-	OracleLoginRegion string            `json:"oracle_login_region,omitempty"`
-	Projects          map[string]string `json:"projects,omitempty"`
-	Names             map[string]string `json:"names,omitempty"`
-	Domains           map[string]string `json:"domains,omitempty"`
-	HTTPSDeferred     map[string]bool   `json:"https_deferred,omitempty"`
-	Billing           map[string]string `json:"billing,omitempty"`
-	Regions           map[string]string `json:"regions,omitempty"`
-	Repos             map[string]string `json:"repos,omitempty"`
-	Disabled          map[string]bool   `json:"disabled,omitempty"`
-	Account           string            `json:"-"`
-	Project           string            `json:"-"`
-	Repo              string            `json:"-"`
+	provider      cloudProvider
+	Projects      map[string]string `json:"projects,omitempty"`
+	Names         map[string]string `json:"names,omitempty"`
+	Domains       map[string]string `json:"domains,omitempty"`
+	HTTPSDeferred map[string]bool   `json:"https_deferred,omitempty"`
+	Billing       map[string]string `json:"billing,omitempty"`
+	Regions       map[string]string `json:"regions,omitempty"`
+	Repos         map[string]string `json:"repos,omitempty"`
+	Disabled      map[string]bool   `json:"disabled,omitempty"`
+	Account       string            `json:"-"`
+	Project       string            `json:"-"`
+	Repo          string            `json:"-"`
 }
 
 func (c config) projectFor(account string) string { return c.Projects[account] }
@@ -199,10 +198,10 @@ type detectedMsg struct {
 }
 
 type fullDetectedMsg struct {
-	oracleEnhanced bool
-	account        string
-	state          cloudState
-	err            error
+	oracleSize oracleSize
+	account    string
+	state      cloudState
+	err        error
 }
 
 type servicesDetectedMsg struct {
@@ -214,7 +213,8 @@ type servicesDetectedMsg struct {
 
 func (m model) checkSession() tea.Cmd {
 	if m.providerChoice.usesOracle() {
-		return checkOracleSession
+		account := m.oracleAccount
+		return func() tea.Msg { return checkOracleSession(account) }
 	}
 	return func() tea.Msg {
 		s, err := detectSession()
@@ -225,8 +225,12 @@ func (m model) checkSession() tea.Cmd {
 func fullDetectCmd(cfg config, account string, accounts []string) tea.Cmd {
 	return func() tea.Msg {
 		if p, ok := cfg.provider.(oracleProvider); ok {
+			p.size = a1Any
 			inventory, err := p.inspect()
-			return fullDetectedMsg{account: account, state: inventory.cloudState(p.oracleClient), oracleEnhanced: inventory.enhanced, err: err}
+			if inventory.vm.ID == "" && len(inventory.eligibleDomains[a1Standard]) > 0 {
+				inventory.size = a1Standard
+			}
+			return fullDetectedMsg{account: account, state: inventory.cloudState(p.oracleClient), oracleSize: inventory.size, err: err}
 		}
 		s, err := detectCloud(cfg, account, accounts)
 		return fullDetectedMsg{account: account, state: s, err: err}

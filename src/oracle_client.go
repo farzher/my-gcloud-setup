@@ -13,10 +13,11 @@ import (
 // Bound to the verified home region; never let CLI defaults select a region
 // for resource operations. Keep raw OCI diagnostics out of the TUI.
 type oracleClient struct {
-	region, tenancy string
-	enhanced        bool
-	domains         []string
-	run             func(time.Duration, string, ...string) (commandResult, error)
+	profile, region, tenancy string
+	configFile               string
+	size                     oracleSize
+	domains                  []string
+	run                      func(time.Duration, string, ...string) (commandResult, error)
 }
 
 func (c oracleClient) account() string { return "oci:" + c.tenancy }
@@ -25,8 +26,11 @@ func (c oracleClient) call(out any, args ...string) error {
 	return c.callWithETag(out, nil, args...)
 }
 
+// Surface only the service error code, never the CLI's full diagnostic payload.
+var oracleServiceCode = regexp.MustCompile(`"code"\s*:\s*"([A-Za-z][A-Za-z0-9_-]{0,63})"`)
+
 func (c oracleClient) callWithETag(out any, etag *string, args ...string) error {
-	if len(args) < 3 || (c.region == "" && strings.Join(args[:3], " ") != "iam region-subscription list") {
+	if c.profile == "" || c.configFile == "" || len(args) < 3 || (c.region == "" && strings.Join(args[:3], " ") != "iam region-subscription list") {
 		return fmt.Errorf("missing Oracle region or operation")
 	}
 	op := strings.Join(args[:3], " ")
@@ -39,15 +43,21 @@ func (c oracleClient) callWithETag(out any, etag *string, args ...string) error 
 	if c.region != "" {
 		args = append(args, "--region", c.region)
 	}
-	args = append(args, "--profile", oracleProfile, "--auth", "api_key", "--output", "json")
+	args = append(args, "--config-file", c.configFile, "--profile", c.profile, "--auth", "api_key", "--output", "json")
 	timeout := 60 * time.Second
 	if !list && args[2] != "get" {
 		timeout = 10 * time.Minute
 	}
 	r, err := c.run(timeout, "oci", args...)
 	if err != nil || (list && r.Stderr != "") {
-		if strings.Contains(r.Stderr, "NotAuthenticated") || strings.Contains(r.Stderr, "profile") {
-			return fmt.Errorf("check the OCI API key and profile %s", oracleProfile)
+		if err == nil {
+			return fmt.Errorf("OCI %s returned a CLI warning for %s; cannot verify the inventory", op, c.profile)
+		}
+		if strings.Contains(r.Stderr, "NotAuthenticated") {
+			return fmt.Errorf("OCI %s: authentication rejected for %s; retry, then check the API key and PC clock", op, c.profile)
+		}
+		if strings.Contains(r.Stderr, "NotAuthorizedOrNotFound") {
+			return fmt.Errorf("OCI %s: access denied or resource not found for %s; check IAM permissions and region", op, c.profile)
 		}
 		if strings.Contains(r.Stderr, "Out of host capacity") {
 			if op == "compute instance launch" {
@@ -55,7 +65,10 @@ func (c oracleClient) callWithETag(out any, etag *string, args ...string) error 
 			}
 			return fmt.Errorf("OCI %s: out of host capacity; retry later", op)
 		}
-		return fmt.Errorf("OCI %s failed; check your API key, IAM permissions and service limits, then refresh", op)
+		if match := oracleServiceCode.FindStringSubmatch(r.Stderr); match != nil {
+			return fmt.Errorf("OCI %s failed for %s: %s", op, c.profile, match[1])
+		}
+		return fmt.Errorf("OCI %s failed for %s: no service error code returned", op, c.profile)
 	}
 	if out == nil {
 		return nil
@@ -103,6 +116,8 @@ func (c *oracleClient) identify() error {
 		seen[ad.Name] = true
 		c.domains = append(c.domains, ad.Name)
 	}
-	c.tenancy = ads[0].Tenancy
+	if c.tenancy != ads[0].Tenancy {
+		return fmt.Errorf("Oracle tenancy does not match the selected account")
+	}
 	return nil
 }

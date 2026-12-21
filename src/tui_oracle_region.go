@@ -104,9 +104,7 @@ func (m model) updateOracleRegion(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if len(regions) > 0 {
 			m.regionPicker = nil
-			if err := m.rememberOracleRegion(regions[p.pos]); err != nil {
-				return m.showError(screenAccount, err, err.Error())
-			}
+			m.oracleSetupRegion = regions[p.pos]
 		}
 	default:
 		var changed bool
@@ -116,18 +114,4 @@ func (m model) updateOracleRegion(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
-}
-
-// This preference only selects the login endpoint, never the deployment region.
-func (m *model) rememberOracleRegion(region string) error {
-	if region == m.cfg.OracleLoginRegion {
-		return nil
-	}
-	cfg := m.cfg
-	cfg.OracleLoginRegion = region
-	if err := saveConfig(cfg); err != nil {
-		return err
-	}
-	m.cfg = cfg
-	return nil
 }

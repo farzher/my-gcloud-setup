@@ -113,6 +113,9 @@ func (m model) updateSiteInput(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.editingSite, m.siteInput, m.siteError = false, "", ""
 		m.siteCursor = 0
 		if m.cfg.Project == "" {
+			if m.providerChoice == chooseOracle {
+				return m.oraclePicker(), nil
+			}
 			m.autoRoute = false
 			m.screen = screenAccount
 			m.accountPos = activeAccountPos(m.state.Accounts, m.state.Account)
@@ -318,21 +321,25 @@ func (m model) updateServer(k string) (tea.Model, tea.Cmd) {
 		if p, ok := m.cfg.provider.(oracleProvider); ok && !m.state.VMExists {
 			switch k {
 			case "r":
-				if m.capacity == nil || m.capacity.table != "" {
+				if m.capacity == nil || !m.capacity.nextCheck.IsZero() {
 					cmd := m.checkCapacity(p.oracleClient)
 					return m, cmd
 				}
 				return m, nil
 			case "up", "down":
-				p.enhanced = k == "down"
+				if k == "down" {
+					p.size = min(a1Enhanced, p.size+1)
+				} else {
+					p.size = max(a1Standard, p.size-1)
+				}
 				m.cfg.provider = p
 				return m, nil
 			case "enter":
-				if p.enhanced {
+				if p.size.requiresConfirmation() {
 					return m, nil
 				}
 			case "y":
-				if p.enhanced {
+				if p.size.requiresConfirmation() {
 					k = "enter"
 				}
 			}
@@ -483,6 +490,7 @@ func (m model) skipHTTPS(reason string) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) startProvisionAt(index int) {
+	m.capacity = nil
 	m.screen = screenServer
 	m.busy = true
 	m.autoRoute = false

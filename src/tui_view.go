@@ -29,7 +29,9 @@ func (m *model) syncMenu() {
 	m.menu = []string{"Pi", "Picogram", "SSH", "Console", domainAction, "Restart", power}
 	if p, ok := m.cfg.provider.(oracleProvider); ok {
 		m.menu = append(m.menu, "Open / close port")
-		if p.enhanced {
+		if p.size == a1Small {
+			m.menu = append(m.menu, "Upgrade to Standard")
+		} else if p.size == a1Enhanced {
 			m.menu = append(m.menu, "Downgrade to Standard")
 		} else {
 			m.menu = append(m.menu, "Upgrade to Enhanced")
@@ -84,7 +86,7 @@ func (m model) activateMenu() (tea.Model, tea.Cmd) {
 	case "Start":
 		m.busy, m.statusText = true, "Starting"
 		return m, lifecycleCmd("Start", m.cfg, "start")
-	case "Upgrade to Enhanced", "Downgrade to Standard":
+	case "Upgrade to Standard", "Upgrade to Enhanced", "Downgrade to Standard":
 		m.screen, m.confirm, m.confirmPos = screenConfirm, confirmResize, 1
 	case "Rebuild":
 		m.screen, m.confirm, m.confirmPos = screenConfirm, confirmRebuild, 1
@@ -94,6 +96,9 @@ func (m model) activateMenu() (tea.Model, tea.Cmd) {
 			m.confirmPos = 1
 		}
 	case "Accounts":
+		if m.providerChoice == chooseOracle {
+			return m.oraclePicker(), nil
+		}
 		m.autoRoute = false
 		m.screen = screenAccount
 		m.accountPos = activeAccountPos(m.state.Accounts, m.state.Account)
@@ -273,6 +278,9 @@ func (m model) header() string {
 		section = "Google Cloud"
 		if m.providerChoice.usesOracle() {
 			section = "Oracle Cloud"
+			if m.oracleAccount.profile != "" {
+				section += " · " + m.oracleAccount.label()
+			}
 		}
 	}
 	if section == "" {

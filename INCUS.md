@@ -4,7 +4,7 @@
 
 ## Connect
 
-Run `run.bat` and choose **Friend servers**. The app uses the [Oracle Cloud](ORACLE.md) sign-in and discovery flow. If prompted, complete the usual OCI API key setup. The host must be a running managed A1 instance with a public IPv4 address. If it is missing or stopped, use **Oracle Cloud** from the main menu to set it up or start it, then retry.
+Run `run.bat`, choose **Friend servers**, and select the Oracle account that owns the host. Check the host label, tenancy suffix and IP before making changes. **R** rechecks that account; **A** returns to the account picker. The app uses the [Oracle Cloud](ORACLE.md) sign-in and discovery flow. If prompted, complete the usual OCI API key setup. The host must be a running managed A1 instance with a public IPv4 address. If it is missing or stopped, use **Oracle Cloud** from the main menu to set it up or start it, then retry.
 
 The app verifies the managed VM, image and network, then shows the current IP and configured host domain. It skips the tenancy-wide storage and quota checks used for Oracle provisioning. All Incus operations use Oracle’s SSH destination, tenancy key and instance-specific host key verification, with agent forwarding disabled. No SSH alias, separate key or guest login is needed. **R** rechecks Oracle and refreshes the list.
 

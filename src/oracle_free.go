@@ -10,18 +10,59 @@ const (
 	oracleVPUs = 10 // Balanced; no higher performance or automatic tuning.
 )
 
-func (c oracleClient) resources() (cpus, memory int) {
-	if c.enhanced {
-		return 4, 24
+type oracleSize int
+
+const (
+	a1Standard oracleSize = iota
+	a1Any
+	a1AnyPAYG
+	a1Enhanced
+	a1Small
+)
+
+func (size oracleSize) candidates() []oracleSize {
+	switch size {
+	case a1AnyPAYG:
+		return []oracleSize{a1Enhanced, a1Standard, a1Small}
+	case a1Any:
+		return []oracleSize{a1Standard, a1Small}
 	}
-	return 2, 12
+	return []oracleSize{size}
+}
+
+func (size oracleSize) requiresConfirmation() bool {
+	return size == a1Enhanced || size == a1AnyPAYG
+}
+
+func (vm oracleInstance) a1Size() oracleSize {
+	switch vm.Size.CPUs {
+	case 1:
+		return a1Small
+	case 4:
+		return a1Enhanced
+	default:
+		return a1Standard // checkPlatform verifies both dimensions.
+	}
+}
+
+func (c oracleClient) resources() (cpus, memory int) {
+	switch c.size {
+	case a1Small:
+		return 1, 6
+	case a1Standard:
+		return 2, 12
+	case a1Enhanced:
+		return 4, 24
+	default:
+		panic("A1 resources require a concrete size")
+	}
 }
 
 // Discovery can adopt a supported external resize. Mutations must still
 // match the configuration that was displayed before the action.
 func (c oracleClient) preflight() (oracleInventory, error) {
 	s, err := c.inspect()
-	if err == nil && s.vm.ID != "" && s.enhanced != c.enhanced {
+	if err == nil && s.vm.ID != "" && s.size != c.size {
 		return s, fmt.Errorf("Oracle server size changed; refresh before continuing")
 	}
 	return s, err
@@ -52,12 +93,12 @@ func (c oracleClient) inspect() (oracleInventory, error) {
 		return s, fmt.Errorf("boot and block storage would total %d GB; Always Free allows 200 GB", storage)
 	}
 	if s.vm.ID != "" {
-		c.enhanced = s.vm.Size.CPUs == 4
+		c.size = s.vm.a1Size()
 		if err := c.checkBoot(s); err != nil {
 			return s, err
 		}
 	}
-	s.enhanced = c.enhanced
+	s.size = c.size
 	s.eligibleDomains, err = c.quotaDomains(s)
 	return s, err
 }
@@ -84,7 +125,7 @@ func (c oracleClient) checkBoot(s oracleInventory) error {
 
 // Reconcile OCI's service-side usage with the inventory. Missing availability
 // is not unlimited quota. Only AD-scoped limits accept --availability-domain.
-func (c oracleClient) quotaFits(service, limit, ad string, used, extra int) (bool, error) {
+func (c oracleClient) quotaRoom(service, limit, ad string, used int) (float64, error) {
 	args := []string{"limits", "resource-availability", "get", "--compartment-id", c.tenancy, "--service-name", service, "--limit-name", limit}
 	if ad != "" {
 		args = append(args, "--availability-domain", ad)
@@ -97,48 +138,55 @@ func (c oracleClient) quotaFits(service, limit, ad string, used, extra int) (boo
 		Effective  *float64 `json:"effective-quota-value"`
 	}
 	if err := c.call(&q, args...); err != nil {
-		return false, fmt.Errorf("verify %s: %w", limit, err)
+		return 0, fmt.Errorf("verify %s: %w", limit, err)
 	}
 	if q.Used == nil || q.Available == nil || *q.Available < 0 || *q.Used != used || (q.Fractional != nil && *q.Fractional != float64(used)) {
-		return false, fmt.Errorf("cannot reconcile %s with inventory; check OCI Limits, Quotas and Usage", limit)
+		return 0, fmt.Errorf("cannot reconcile %s with inventory; check OCI Limits, Quotas and Usage", limit)
 	}
-	return *q.Available >= extra && (q.Remaining == nil || *q.Remaining >= float64(extra)) && (q.Effective == nil || *q.Effective >= float64(used+extra)), nil
+	room := float64(*q.Available)
+	if q.Remaining != nil {
+		room = min(room, *q.Remaining)
+	}
+	if q.Effective != nil {
+		room = min(room, *q.Effective-float64(used))
+	}
+	return room, nil
 }
 
-func (c oracleClient) quotaDomains(s oracleInventory) ([]string, error) {
+func (c oracleClient) quotaDomains(s oracleInventory) (map[oracleSize][]string, error) {
 	// Limits can lag network inventory after creation. Reusing the managed
 	// VCN consumes no additional quota; inspect still caps the VCN count.
 	if s.vcn.ID == "" {
-		fits, err := c.quotaFits("vcn", "vcn-count", "", s.vcns, 1)
+		room, err := c.quotaRoom("vcn", "vcn-count", "", s.vcns)
 		if err != nil {
 			return nil, err
 		}
-		if !fits {
+		if room < 1 {
 			return nil, fmt.Errorf("insufficient regional VCN quota; check OCI networking limits")
 		}
 	}
-	targetCPUs, targetMemory := c.resources()
-	var selected []string
+	selected := make(map[oracleSize][]string)
+	sizes := c.size.candidates()
 	for _, ad := range c.domains {
 		cores, memory, disk := 0, 0, oracleDisk
 		if s.vm.ID != "" {
 			disk = 0
 			if ad == s.vm.Domain {
-				cores, memory = targetCPUs, targetMemory
+				cores, memory = c.resources()
 			}
 		}
 		// Overlap independent CLI calls, bounded to one domain at a time.
 		var wg sync.WaitGroup
-		var storageOK, cpuOK, memoryOK bool
+		var storageRoom, cpuRoom, memoryRoom float64
 		var storageErr, cpuErr, memoryErr error
 		wg.Go(func() {
-			storageOK, storageErr = c.quotaFits("block-storage", "total-storage-gb", ad, s.storageByDomain[ad], disk)
+			storageRoom, storageErr = c.quotaRoom("block-storage", "total-storage-gb", ad, s.storageByDomain[ad])
 		})
 		wg.Go(func() {
-			cpuOK, cpuErr = c.quotaFits("compute", "standard-a1-core-count", ad, cores, targetCPUs-cores)
+			cpuRoom, cpuErr = c.quotaRoom("compute", "standard-a1-core-count", ad, cores)
 		})
 		wg.Go(func() {
-			memoryOK, memoryErr = c.quotaFits("compute", "standard-a1-memory-count", ad, memory, targetMemory-memory)
+			memoryRoom, memoryErr = c.quotaRoom("compute", "standard-a1-memory-count", ad, memory)
 		})
 		wg.Wait()
 		for _, err := range []error{storageErr, cpuErr, memoryErr} {
@@ -146,8 +194,16 @@ func (c oracleClient) quotaDomains(s oracleInventory) ([]string, error) {
 				return nil, err
 			}
 		}
-		if (s.vm.ID == "" || ad == s.vm.Domain) && storageOK && cpuOK && memoryOK {
-			selected = append(selected, ad)
+		if (s.vm.ID != "" && ad != s.vm.Domain) || storageRoom < float64(disk) {
+			continue
+		}
+		for _, size := range sizes {
+			target := c
+			target.size = size
+			cpus, gb := target.resources()
+			if cpuRoom >= float64(cpus-cores) && memoryRoom >= float64(gb-memory) {
+				selected[size] = append(selected[size], ad)
+			}
 		}
 	}
 	if len(selected) == 0 {

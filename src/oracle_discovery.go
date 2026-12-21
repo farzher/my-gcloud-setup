@@ -48,11 +48,11 @@ type oracleVolume struct {
 }
 
 type oracleInventory struct {
-	enhanced             bool
+	size                 oracleSize
 	vcn, gateway, subnet oracleResource
 	vm                   oracleInstance
 	ip                   string
-	eligibleDomains      []string
+	eligibleDomains      map[oracleSize][]string
 	vcns, storage        int
 	storageByDomain      map[string]int
 	boots                []oracleVolume
@@ -252,10 +252,10 @@ func (c oracleClient) readEndpoints(s oracleInventory) (oracleInventory, error) 
 }
 
 func (c oracleClient) checkPlatform(vm oracleInstance) error {
-	c.enhanced = vm.Size.CPUs == 4
+	c.size = vm.a1Size()
 	cpus, memory := c.resources()
 	if vm.Shape != oracleShape || vm.Size.CPUs != float64(cpus) || vm.Size.Memory != float64(memory) || vm.Image == "" {
-		return fmt.Errorf("expected an A1 VM with 2 OCPUs / 12 GB or 4 OCPUs / 24 GB")
+		return fmt.Errorf("expected an A1 VM with 1 OCPU / 6 GB, 2 OCPUs / 12 GB or 4 OCPUs / 24 GB")
 	}
 	var image oracleImage
 	if err := c.call(&image, "compute", "image", "get", "--image-id", vm.Image); err != nil {

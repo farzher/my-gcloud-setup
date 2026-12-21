@@ -24,10 +24,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.oracleShare != nil && m.oracleShare.public != "" && !m.busy {
+			return m.pasteOracleShare(text)
+		}
 		if m.regionPicker != nil {
 			p := m.regionPicker
 			p.query, p.cursor, _ = insertSingleLine(p.query, p.cursor, text, 32)
 			p.pos = 0
+		} else if (m.oracleSetupRegion != "" || m.oracleShare != nil) && !m.busy {
+			m.oracleLabel, m.oracleCursor, _ = insertSingleLine(m.oracleLabel, m.oracleCursor, text, 24)
 		} else if p := m.portPrompt; p != nil {
 			p.value, p.cursor, _ = insertSingleLine(p.value, p.cursor, text, 32)
 		} else if m.editingDomain {
@@ -46,11 +51,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case capacityDoneMsg:
 		if msg.request == m.capacity {
-			m.capacity = &capacityPreview{table: msg.table}
+			m.capacity = &msg.result
+			if p, watching := m.watchingCapacity(); watching {
+				if best, ok := msg.result.bestAvailable(p.size); ok && !msg.request.hosts[best] {
+					return m, tea.Raw("\a")
+				}
+			}
 		}
 		return m, nil
 	case tickMsg:
 		m.frame++
+		if c := m.capacity; c != nil && !c.nextCheck.IsZero() && !time.Time(msg).Before(c.nextCheck) {
+			if p, watching := m.watchingCapacity(); watching {
+				cmd := m.checkCapacity(p.oracleClient)
+				return m, tea.Batch(tick(), cmd)
+			}
+		}
 		if !m.retryAt.IsZero() && !time.Time(msg).Before(m.retryAt) && m.screen == screenServer && !m.busy && !m.refreshing {
 			next, cmd := m.updateServer("r")
 			return next, tea.Batch(tick(), cmd)
@@ -66,15 +82,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		p, ok := m.cfg.provider.(oracleProvider)
 		resuming := ok && m.refreshing && m.cloudLoaded && m.state.Account == msg.client.account() && p.region == msg.client.region
-		m.oracle = msg
 		m.refreshing = false
 		m.busy, m.statusText, m.screen = false, "", screenAccount
 		if msg.homeRegion == "" {
+			m = m.oraclePicker()
+			m.oracle = msg
 			return m, nil
 		}
-		if err := m.rememberOracleRegion(msg.homeRegion); err != nil {
-			return m.showError(screenAccount, err, err.Error())
-		}
+
 		m.cfg.selectOracle(msg.client)
 		if !resuming {
 			m.resetAccountTransient()
@@ -152,12 +167,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.lastErr, m.lastOutput = msg.err, msg.err.Error()
 			if m.providerChoice.usesOracle() {
-				m.busy = false
-				m.resetAccountTransient()
-				m.state = cloudState{}
-				m.cfg.provider = nil
+				m = m.oraclePicker()
 				m.oracle.problem = msg.err.Error()
-				m.screen = screenAccount
 				return m, nil
 			}
 			if m.autoRoute {
@@ -173,7 +184,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = msg.state
 		if p, ok := m.cfg.provider.(oracleProvider); ok {
 			p.instanceID, p.ip = m.state.Instance.ID, m.state.StaticIP
-			p.enhanced = msg.oracleEnhanced
+			p.size = msg.oracleSize
 			m.cfg.provider = p
 			if m.providerChoice == chooseIncus {
 				return m.openFriends(p)
@@ -361,11 +372,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.runCurrentStep()
 	case authDoneMsg:
 		if m.providerChoice.usesOracle() {
-			if msg.err != nil {
-				return m.Update(oracleSession{problem: "Oracle API key setup cancelled or failed."})
+			if m.oracleShare != nil && msg.err != nil {
+				m.busy, m.statusText, m.oracle.problem = false, "", msg.err.Error()
+				return m, nil
 			}
-			m.statusText = "Verifying home region"
-			return m, m.checkSession()
+			next := m.oraclePicker()
+			if msg.err != nil {
+				next.oracle.problem = "Oracle API key setup cancelled or failed."
+			} else if next.oracle.problem == "" {
+				if next.accountPos >= len(next.oracleAccounts) || next.oracleAccounts[next.accountPos].profile != m.oracleAccount.profile {
+					next.oracle.problem = "The new OCI profile was not found."
+				} else {
+					added := next.oracleAccounts[next.accountPos]
+					next.statusText = "Account added. Confirm the tenancy before connecting."
+					for _, other := range next.oracleAccounts {
+						if other.profile != added.profile && other.tenancy == added.tenancy {
+							next.oracle.problem = "Same tenancy as " + other.label() + ". Both profiles manage the same VM."
+							next.statusText = ""
+							break
+						}
+					}
+				}
+			}
+			return next, nil
 		}
 		m.busy = true
 		if msg.err != nil {
@@ -447,6 +476,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.regionPicker != nil {
 		return m.updateOracleRegion(key)
 	}
+	if (m.oracleSetupRegion != "" || m.oracleShare != nil) && !m.busy {
+		return m.updateOracleSetup(key)
+	}
 	if m.portPrompt != nil {
 		return m.updatePortInput(key)
 	}
@@ -457,6 +489,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateSiteInput(key)
 	}
 	if k == "a" && !m.busy && m.screen != screenAccount && ((m.state.Gcloud && len(m.state.Accounts) > 0) || (m.providerChoice == chooseOracle && m.screen == screenServer && !m.refreshing)) {
+		if m.providerChoice == chooseOracle {
+			return m.oraclePicker(), nil
+		}
 		m.autoRoute = false
 		m.retryAt = time.Time{}
 		m.confirm = confirmNone
